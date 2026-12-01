@@ -20,14 +20,26 @@ jobs:
       - name: Conferir versão
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           V=$(node -p "require('./package.json').version")
           echo "number=$V" >> "$GITHUB_OUTPUT"
-          if git ls-remote --exit-code --tags origin "refs/tags/v$V" > /dev/null; then
+          if gh release view "v$V" > /dev/null 2>&1; then
             echo "Versão $V já foi lançada, nada a fazer."
             echo "new=false" >> "$GITHUB_OUTPUT"
           else
             echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Criar tag da versão
+        if: steps.version.outputs.new == 'true'
+        shell: bash
+        run: |
+          TAG="v${{ steps.version.outputs.number }}"
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
+            git tag "$TAG"
+            git push origin "$TAG"
           fi
 
       - uses: actions/setup-node@v4
