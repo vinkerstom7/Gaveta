@@ -688,3 +688,36 @@ html[data-glass="mica"] .chrome, html[data-glass="tabbed"] .chrome, html[data-gl
 .quicklook img.pixel { width: min(60vh, 60vw); height: min(60vh, 60vw); object-fit: contain; }
 .banner .btn + .btn { margin-left: -4px; }
 .progress.inline { width: 160px; margin: 0 4px; }
+
+.modal.welcome { width: min(480px, calc(100vw - 40px)); }
+.w-hero {
+  height: 150px; display: grid; place-items: center;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent-base) 22%, var(--card-solid)), var(--card-solid) 70%);
+  border-bottom: 1px solid var(--divider);
+}
+.w-logo { width: 72px; height: 72px; filter: drop-shadow(0 8px 18px rgba(0, 0, 0, .25)); animation: pop .4s cubic-bezier(0, 0, 0, 1); }
+.w-icons { display: flex; gap: 14px; }
+.w-icons span {
+  width: 52px; height: 52px; border-radius: 12px; display: grid; place-items: center;
+  background: var(--card-solid); border: 1px solid var(--card-stroke); box-shadow: var(--shadow-flyout);
+  animation: pop .35s cubic-bezier(0, 0, 0, 1) both;
+}
+.w-icons span:nth-child(2) { animation-delay: .04s; }
+.w-icons span:nth-child(3) { animation-delay: .08s; }
+.w-icons span:nth-child(4) { animation-delay: .12s; }
+.w-icons span:nth-child(5) { animation-delay: .16s; }
+.w-icons span:nth-child(6) { animation-delay: .2s; }
+.w-icons .ico { width: 24px; height: 24px; font-size: 24px; line-height: 24px; }
+.welcome .body { min-height: 150px; }
+.w-tips { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 18px; }
+.w-tips li { display: flex; gap: 12px; align-items: flex-start; }
+.w-tips li .ico { margin-top: 1px; color: var(--accent-text); }
+.w-tips kbd {
+  font: 11px "Segoe UI", system-ui; padding: 0 4px; border-radius: 3px;
+  border: 1px solid var(--control-stroke); border-bottom-color: var(--control-stroke-bottom); background: var(--control);
+}
+.w-footer { display: flex !important; align-items: center; gap: 8px; }
+.w-footer .btn { min-width: 84px; }
+.w-dots { flex: 1; display: flex; gap: 6px; }
+.w-dots span { width: 6px; height: 6px; border-radius: 3px; background: var(--text-3); opacity: .5; transition: width .2s, opacity .2s; }
+.w-dots span.on { width: 18px; background: var(--accent); opacity: 1; }

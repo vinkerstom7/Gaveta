@@ -35,6 +35,7 @@ const ICON_PATHS = {
   sort: '<path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5"/>',
   filter: '<path d="M4 5h16l-6 7.5V19l-4-2v-4.5L4 5Z"/>',
   view: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
+  drag: '<path d="M12 3.5v17M3.5 12h17"/><path d="m9 6.5 3-3 3 3M9 17.5l3 3 3-3M6.5 9l-3 3 3 3M17.5 9l3 3-3 3"/>',
   more: '<circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/>',
   back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
   forward: '<path d="M5 12h14M13 6l6 6-6 6"/>',
@@ -51,7 +52,7 @@ const FLUENT = {
   panel: '', plus: '', close: '', trash: '', open: '',
   reveal: '', copy: '', check: '', chevron: '', chevronRight: '',
   warning: '', undo: '', info: '', sort: '', filter: '',
-  view: '\uE890', preview: '\uE890', back: '\uE72B', forward: '\uE72A', up: '\uE74A', refresh: '\uE72C', more: '\uE712'
+  view: '\uE890', preview: '\uE890', back: '\uE72B', forward: '\uE72A', up: '\uE74A', refresh: '\uE72C', more: '\uE712', drag: '\uE7C2'
 };
 
 const ICON_FONT = (() => {

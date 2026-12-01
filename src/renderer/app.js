@@ -1095,6 +1095,7 @@ function commandMenu(id, anchor) {
       { label: 'Limpeza', icon: 'limpeza', run: () => setMode('cleanup') },
       { label: 'Adicionar pasta', icon: 'plus', run: addSources },
       { sep: true },
+      { label: 'Como funciona', icon: 'info', run: showWelcome },
       { label: S.canUpdate ? 'Procurar atualizações' : 'Atualizações (só na versão instalada)', icon: 'refresh', disabled: !S.canUpdate, run: () => { S.manualCheck = true; S.updateDismissed = false; api.checkUpdate(); } },
       { head: `Gaveta ${S.version || ''}` }
     ], { anchor });
@@ -1541,6 +1542,91 @@ function bindZoom() {
   }, true);
 }
 
+const WELCOME = [
+  {
+    hero: 'logo',
+    title: 'Bem-vindo à Gaveta',
+    text: 'Seus downloads organizados, sem mover nada. A Gaveta lê suas pastas e mostra tudo separado por tipo e por data — os arquivos continuam exatamente onde estão.'
+  },
+  {
+    hero: ['imagens', 'videos', 'addons', 'schematics', 'compactados', 'documentos'],
+    title: 'Tudo separado por tipo',
+    text: 'Use a barra lateral para ver só Imagens, Vídeos, Addons, Schematics e mais. Dois cliques numa pasta entram nela, e as abas (Ctrl+T) deixam várias coisas abertas ao mesmo tempo.'
+  },
+  {
+    hero: ['drag', 'preview', 'search', 'trash'],
+    title: 'Atalhos que ajudam',
+    tips: [
+      ['drag', 'Arraste arquivos daqui direto para o Discord, Blockbench ou qualquer app'],
+      ['preview', '<kbd>Espaço</kbd> abre a prévia grande do arquivo'],
+      ['search', '<kbd>Ctrl</kbd>+<kbd>F</kbd> pesquisa, <kbd>Ctrl</kbd>+roda do mouse muda o tamanho'],
+      ['trash', '<kbd>Del</kbd> manda para a Lixeira, e dá para recuperar']
+    ]
+  },
+  {
+    hero: ['limpeza', 'more', 'refresh'],
+    title: 'E tem mais',
+    tips: [
+      ['limpeza', 'Limpeza acha duplicados, zips já extraídos e instaladores velhos'],
+      ['more', 'No menu “…” você liga a transparência e adiciona outras pastas'],
+      ['refresh', 'Quando sair versão nova, a Gaveta avisa e atualiza com um clique']
+    ]
+  }
+];
+
+function showWelcome() {
+  const root = $('#modal-root');
+  let step = 0;
+  const heroHtml = (hero) => {
+    if (hero === 'logo') return `<img class="w-logo" src="assets/icon.png" alt="">`;
+    return `<div class="w-icons">${hero.map((h) => `<span style="color:${S.catById.has(h) ? `var(--c-${h})` : 'var(--accent-text)'}">${icon(h)}</span>`).join('')}</div>`;
+  };
+  const render = () => {
+    const page = WELCOME[step];
+    const last = step === WELCOME.length - 1;
+    root.innerHTML = `
+      <div class="modal-back">
+        <div class="modal welcome" role="dialog" aria-modal="true">
+          <div class="w-hero">${heroHtml(page.hero)}</div>
+          <div class="body">
+            <h2>${esc(page.title)}</h2>
+            ${page.text ? `<p>${esc(page.text)}</p>` : ''}
+            ${page.tips ? `<ul class="w-tips">${page.tips.map(([ic, t]) => `<li>${icon(ic)}<span>${t}</span></li>`).join('')}</ul>` : ''}
+          </div>
+          <div class="footer w-footer">
+            <div class="w-dots">${WELCOME.map((_, i) => `<span class="${i === step ? 'on' : ''}"></span>`).join('')}</div>
+            ${last ? '' : '<button class="btn" data-w="skip">Pular</button>'}
+            ${step > 0 ? '<button class="btn" data-w="prev">Voltar</button>' : ''}
+            <button class="btn accent" data-w="next">${last ? 'Começar' : 'Próximo'}</button>
+          </div>
+        </div>
+      </div>`;
+    root.querySelector('[data-w="next"]').focus();
+  };
+  const close = () => {
+    root.innerHTML = '';
+    store.set('welcomed', true);
+    document.removeEventListener('keydown', onKey, true);
+    $('#scroller').focus();
+  };
+  const onKey = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    else if (e.key === 'ArrowRight' || e.key === 'Enter') { e.preventDefault(); if (step < WELCOME.length - 1) { step++; render(); } else close(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); if (step > 0) { step--; render(); } }
+  };
+  root.onclick = (e) => {
+    const b = e.target.closest('[data-w]');
+    if (!b) return;
+    if (b.dataset.w === 'skip') close();
+    else if (b.dataset.w === 'prev') { step--; render(); }
+    else if (step < WELCOME.length - 1) { step++; render(); }
+    else close();
+  };
+  document.addEventListener('keydown', onKey, true);
+  render();
+}
+
 function applyGlass(g) {
   S.glass = g || { material: 'off', level: 2 };
   const root = document.documentElement;
@@ -1605,6 +1691,7 @@ async function init() {
   });
   await refresh();
   await applyLocation(S.tabs[S.activeTab], true);
+  if (!store.get('welcomed', false)) setTimeout(showWelcome, 300);
   $('#scroller').focus();
 }
 
