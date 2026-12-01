@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' gaveta: data:; media-src gaveta:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>Gaveta</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="titlebar">
+    <div class="app-brand"><img src="assets/icon.png" alt=""><span>Gaveta</span></div>
+    <div class="tabs" id="tabs"></div>
+  </header>
+
+  <div class="chrome">
+    <div class="navbar">
+      <button class="nav-btn" id="nav-back" title="Voltar (Alt+Seta para a esquerda)"></button>
+      <button class="nav-btn" id="nav-fwd" title="Avançar (Alt+Seta para a direita)"></button>
+      <button class="nav-btn" id="nav-up" title="Subir um nível (Alt+Seta para cima)"></button>
+      <button class="nav-btn" id="nav-refresh" title="Atualizar (F5)"></button>
+      <div class="address" id="address"></div>
+      <label class="search">
+        <input id="search" type="search" placeholder="Pesquisar" autocomplete="off" spellcheck="false">
+        <span class="search-btn" id="search-btn"></span>
+      </label>
+    </div>
+    <div class="commandbar" id="commandbar"></div>
+  </div>
+
+  <div class="layout">
+    <nav class="sidebar" id="sidebar"></nav>
+    <div class="page-body">
+      <main class="content" id="content">
+        <div id="banner"></div>
+        <div class="header" id="filters"></div>
+        <div class="list-head" id="listhead" hidden></div>
+        <div class="scroller" id="scroller" tabindex="0">
+          <div id="view"></div>
+        </div>
+        <div class="statusbar" id="statusbar"></div>
+      </main>
+      <aside class="inspector" id="inspector"></aside>
+    </div>
+  </div>
+
+  <div id="quicklook" class="quicklook" hidden></div>
+  <div id="flyout" class="flyout" hidden></div>
+  <div id="modal-root"></div>
+  <div id="toasts" class="toasts"></div>
+
+  <script src="icons.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
