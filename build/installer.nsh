@@ -21,4 +21,14 @@
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Gaveta"
   Delete "$INSTDIR\Desinstalar Gaveta.exe"
   RMDir /r "$INSTDIR\resources\app"
+  ${ifNot} ${isUpdated}
+    Push $0
+    Push $1
+    System::Call 'kernel32::GetTickCount()i.r1'
+    FileOpen $0 "$INSTDIR\fresh-install" w
+    FileWrite $0 "$1"
+    FileClose $0
+    Pop $1
+    Pop $0
+  ${endIf}
 !macroend

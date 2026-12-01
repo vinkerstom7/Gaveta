@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('gaveta', {
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
   onUpdate: listen('update'),
+  setSplash: (on) => ipcRenderer.send('splash', on),
   setTheme: (t) => ipcRenderer.invoke('theme:set', t),
   setGlass: (g) => ipcRenderer.invoke('glass:set', g),
   restoreLegacy: () => ipcRenderer.invoke('legacy:restore'),

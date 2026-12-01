@@ -41,7 +41,7 @@ function loadConfig() {
   try { data = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch {}
   const sources = Array.isArray(data.sources) ? data.sources.filter(s => typeof s === 'string' && s.length) : [];
   if (!sources.length) sources.push(app.getPath('downloads'));
-  return { sources: dedupe(sources), glass: cleanGlass(data.glass), theme: ['system', 'light', 'dark'].includes(data.theme) ? data.theme : 'system' };
+  return { sources: dedupe(sources), installToken: typeof data.installToken === 'string' ? data.installToken : null, glass: cleanGlass(data.glass), theme: ['system', 'light', 'dark'].includes(data.theme) ? data.theme : 'system' };
 }
 
 const MATERIALS = { off: 'none', mica: 'mica', tabbed: 'tabbed', acrylic: 'acrylic' };
@@ -50,8 +50,24 @@ function glassOn() {
   return MICA && config && config.glass.material !== 'off';
 }
 
+let splashOn = false;
+
 function overlayFor(c) {
-  return { color: glassOn() ? '#00000000' : c.bg, symbolColor: c.symbol, height: 36 };
+  return { color: glassOn() || splashOn ? '#00000000' : c.bg, symbolColor: c.symbol, height: 36 };
+}
+
+const FRESH_MARK = path.join(path.dirname(process.execPath), 'fresh-install');
+let freshInstall = false;
+
+function readFreshInstall() {
+  if (DEV || !isWin) return;
+  let token;
+  try { token = fs.readFileSync(FRESH_MARK, 'utf8').trim() || 'x'; } catch { return; }
+  try { fs.unlinkSync(FRESH_MARK); } catch {}
+  if (token === config.installToken) return;
+  config.installToken = token;
+  saveConfig();
+  freshInstall = true;
 }
 
 function applyWindowMaterial() {
@@ -346,6 +362,7 @@ function state() {
     canUpdate: !DEV,
     glass: config.glass,
     theme: config.theme,
+    freshInstall,
     sep: path.sep
   };
 }
@@ -496,6 +513,11 @@ ipcMain.handle('update:install', () => {
   setImmediate(() => updater.quitAndInstall(true, true));
 });
 
+ipcMain.on('splash', (_e, on) => {
+  splashOn = !!on;
+  if (win) try { win.setTitleBarOverlay(overlayFor(themeColors())); } catch {}
+});
+
 ipcMain.handle('theme:set', (_e, t) => {
   config.theme = ['system', 'light', 'dark'].includes(t) ? t : 'system';
   nativeTheme.themeSource = config.theme;
@@ -571,6 +593,7 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   config = loadConfig();
   nativeTheme.themeSource = config.theme;
+  readFreshInstall();
   registerProtocol();
   rewatch();
   createWindow();

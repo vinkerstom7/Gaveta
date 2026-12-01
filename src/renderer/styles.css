@@ -780,7 +780,32 @@ html[data-glass="mica"] .chrome, html[data-glass="tabbed"] .chrome, html[data-gl
 }
 .is-on .w-badge { animation: w-rise .4s cubic-bezier(.2, 0, 0, 1) .25s both; }
 
+.splash {
+  --sp-base: color-mix(in srgb, var(--accent-base) 16%, #0c0e13);
+  background: var(--sp-base); animation: none;
+}
+@media (prefers-color-scheme: light) { .splash { --sp-base: color-mix(in srgb, var(--accent-base) 12%, #eceef3); } }
+.splash-drag { position: absolute; inset: 0 0 auto; height: 36px; -webkit-app-region: drag; }
+.splash .welcome {
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .35), 0 2px 8px rgba(0, 0, 0, .15);
+  animation: sp-card-in .7s cubic-bezier(.2, .9, .3, 1) .15s both;
+}
+@keyframes sp-card-in { from { opacity: 0; transform: translateY(24px) scale(.96); } }
+
+.modal-back.splash.out { animation: sp-out .6s cubic-bezier(.4, 0, .2, 1) .18s forwards; }
+.modal-back.splash.out .welcome { animation: sp-card-out .32s cubic-bezier(.4, 0, 1, 1) forwards; }
+@keyframes sp-out { to { opacity: 0; transform: scale(1.06); filter: blur(6px); } }
+@keyframes sp-card-out { to { opacity: 0; transform: translateY(-10px) scale(.94); } }
+
+html.revealing .titlebar, html.revealing .chrome, html.revealing .layout {
+  animation: app-reveal .7s cubic-bezier(.2, 0, 0, 1) .3s both;
+}
+html.revealing .chrome { animation-delay: .36s; }
+html.revealing .layout { animation-delay: .42s; }
+@keyframes app-reveal { from { opacity: 0; transform: translateY(8px) scale(.99); } }
+
 @media (prefers-reduced-motion: reduce) {
+  .modal-back.splash.out, html.revealing .titlebar, html.revealing .chrome, html.revealing .layout,
   .w-hero::before, .w-logo-wrap::before, .is-on .w-logo, .is-on .w-icons span, .is-on .w-tips li, .is-on > h2, .is-on > p, .is-on .w-badge { animation: none; }
   .w-layer, .w-page { transition: opacity .15s linear; transform: none !important; }
 }
