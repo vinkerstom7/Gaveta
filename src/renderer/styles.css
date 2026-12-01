@@ -346,7 +346,7 @@ body.no-panel .inspector { display: none; }
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--tile, 100px), 1fr));
   gap: 2px;
   padding: 0 0 8px;
 }
@@ -409,7 +409,8 @@ body.no-panel .inspector { display: none; }
 .row .dim { color: var(--text-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 
 .empty-state { height: 100%; min-height: 300px; display: grid; place-items: center; text-align: center; color: var(--text-2); }
-.empty-state .ico { width: 40px; height: 40px; font-size: 40px; line-height: 40px; margin: 0 auto 12px; color: var(--text-3); }
+.empty-state > div > .ico { width: 40px; height: 40px; font-size: 40px; line-height: 40px; margin: 0 auto 12px; color: var(--text-3); }
+.empty-state .btn { margin-top: 16px; }
 .empty-state strong { display: block; color: var(--text); font-size: 20px; line-height: 28px; font-weight: 600; margin-bottom: 4px; }
 
 .btn {
@@ -760,8 +761,11 @@ html[data-glass="mica"] .chrome, html[data-glass="tabbed"] .chrome, html[data-gl
 .seg button:hover:not(:disabled) { color: var(--text); background: var(--subtle-hover); }
 .seg button.on { background: var(--card-solid); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .15); }
 .seg.off { opacity: .5; }
-.zoom-ctl { display: flex; align-items: center; gap: 6px; }
-.zoom-ctl > span { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
-.zoom-ctl .btn:not(:last-child) { width: 28px; padding: 0; }
 .about { display: flex; align-items: center; gap: 12px; }
 .about img { width: 40px; height: 40px; }
+
+.tile { content-visibility: auto; contain-intrinsic-size: auto var(--tile, 100px) auto calc(var(--tile, 100px) + 44px); }
+.row { content-visibility: auto; contain-intrinsic-size: auto 400px auto 24px; }
+#view.enter { animation: enter .14s ease-out; }
+@keyframes enter { from { opacity: 0; transform: translateY(4px); } }
+.tile, .row, .nav-item, .cmd, .btn, .seg button, .flyout .fl-item { transition: background-color .08s linear; }

@@ -107,8 +107,8 @@ function dirName(p) { const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/')
 function sameSource(a, b) { return a.toLowerCase() === b.toLowerCase(); }
 function catLabel(id) { return S.catById.get(id)?.label || 'Outros'; }
 const DPR = Math.min(2, window.devicePixelRatio || 1);
-const TILE_THUMB = Math.ceil((100 * DPR) / 32) * 32;
-function thumbUrl(p, size = TILE_THUMB) { return 'gaveta://thumb/?s=' + size + '&p=' + encodeURIComponent(p); }
+function tileThumb() { return Math.min(512, Math.ceil(((S.tile || 100) * DPR) / 32) * 32); }
+function thumbUrl(p, size = tileThumb()) { return 'gaveta://thumb/?s=' + size + '&p=' + encodeURIComponent(p); }
 function fileUrl(p) { return 'gaveta://file/?p=' + encodeURIComponent(p); }
 const DIRECT_MAX = 300 * 1024;
 function isDirect(item) { return item.preview === 'image' && item.size > 0 && item.size <= DIRECT_MAX; }
@@ -393,7 +393,7 @@ function tileHtml(item) {
   return `
     <div class="tile" data-i="${item._i}" draggable="true" title="${esc(tip)}">
       <div class="thumb ${photo ? 'photo' : ''}">
-        <img data-src="${tileSrc(item)}" ${isDirect(item) ? 'data-direct' : ''} alt="" draggable="false">
+        <img data-src="${tileSrc(item)}" ${isDirect(item) ? 'data-direct' : ''} alt="" draggable="false" decoding="async">
         ${placeholder(item.cat)}
       </div>
       <div class="name">${esc(item.name)}</div>
@@ -403,7 +403,7 @@ function tileHtml(item) {
 function rowHtml(item) {
   return `
     <div class="row" data-i="${item._i}" draggable="true">
-      <div class="mini"><img data-src="${tileSrc(item, 32)}" ${isDirect(item) ? 'data-direct' : ''} alt="" draggable="false">${placeholder(item.cat)}</div>
+      <div class="mini"><img data-src="${tileSrc(item, 32)}" ${isDirect(item) ? 'data-direct' : ''} alt="" draggable="false" decoding="async">${placeholder(item.cat)}</div>
       <div class="nm" title="${esc(item.name)}">${esc(item.name)}</div>
       <div class="dim">${fmtWhen(item.date)}</div>
       <div class="dim">${esc(catLabel(item.cat))}${item.ext ? ' · ' + esc(item.ext.toUpperCase()) : ''}</div>
@@ -454,7 +454,7 @@ function renderView() {
 
   if (!S.sources.length) {
     setViewHtml(emptyState('pastas', 'Nenhuma pasta na Gaveta', 'Adicione a pasta Downloads ou qualquer outra para começar.',
-      `<div style="margin-top:16px"><button class="btn accent" data-add>${icon('plus')}Adicionar pasta</button></div>`));
+      `<button class="btn accent" data-add>${icon('plus')}Adicionar pasta</button>`));
     return;
   }
 
@@ -489,23 +489,42 @@ function renderView() {
     count = 0;
   };
 
+  const pending = [];
   for (const item of S.visible) {
     const g = groupOf(item);
     if (!container || (g && g.key) !== (current && current.key)) { close(); current = g; open(g); }
-    const sig = (list ? 'l|' : 'g|') + item.name + '|' + item.size + '|' + item.modified;
+    const sig = (list ? 'l|' : 'g' + tileThumb() + '|') + item.name + '|' + item.size + '|' + item.modified;
     const cached = tileCache.get(item.path);
     let el;
     if (cached && cached.sig === sig) el = cached.el;
-    else el = makeEl(list ? rowHtml(item) : tileHtml(item));
-    el.dataset.i = item._i;
-    el.classList.toggle('sel', S.selected.has(item.path));
-    el.classList.remove('focus');
+    else {
+      el = document.createElement('i');
+      pending.push({ slot: el, item, sig });
+    }
     nextCache.set(item.path, { el, sig });
-    elByPath.set(item.path, el);
     container.appendChild(el);
     count++;
   }
   close();
+
+  if (pending.length) {
+    const t = document.createElement('template');
+    t.innerHTML = pending.map((p) => (list ? rowHtml(p.item) : tileHtml(p.item))).join('');
+    const made = [...t.content.children];
+    pending.forEach((p, i) => {
+      const el = made[i];
+      p.slot.replaceWith(el);
+      nextCache.set(p.item.path, { el, sig: p.sig });
+    });
+  }
+
+  for (const item of S.visible) {
+    const el = nextCache.get(item.path).el;
+    el.dataset.i = item._i;
+    el.classList.toggle('sel', S.selected.has(item.path));
+    el.classList.remove('focus');
+    elByPath.set(item.path, el);
+  }
 
   view.replaceChildren(...sections);
   tileCache = nextCache;
@@ -544,7 +563,8 @@ function renderInspector() {
 }
 
 function previewHtml(item, big) {
-  if (item.preview === 'image') return `<img src="${fileUrl(item.path)}" alt="" draggable="false">`;
+  if (item.preview === 'image' && (big || item.size <= 1.5 * MB)) return `<img src="${fileUrl(item.path)}" alt="" draggable="false" decoding="async">`;
+  if (item.preview === 'image') return `<img src="${thumbUrl(item.path, 512)}" alt="" draggable="false" decoding="async">`;
   if (item.preview === 'video') return `<video src="${fileUrl(item.path)}" controls ${big ? 'autoplay' : 'muted'} preload="metadata"></video>`;
   const audio = item.preview === 'audio' ? `<audio src="${fileUrl(item.path)}" controls preload="none" style="position:absolute;bottom:12px"></audio>` : '';
   const photo = item.cat === 'imagens';
@@ -1081,9 +1101,9 @@ function commandMenu(id, anchor) {
   if (id === 'sort') {
     openFlyout(Object.entries(SORTS).map(([k, v]) => ({ label: v.label, radio: S.sort === k, run: () => setSort(k) })), { anchor });
   } else if (id === 'view') {
+    const lvl = iconLevel();
     openFlyout([
-      { label: 'Ícones grandes', radio: S.view === 'grid', run: () => setView('grid') },
-      { label: 'Detalhes', radio: S.view === 'list', run: () => setView('list') },
+      ...[4, 3, 2, 1, 0].map((i) => ({ label: ICON_LEVELS[i].label, radio: lvl === i, run: () => setIconLevel(i) })),
       { sep: true },
       { label: 'Painel de detalhes', check: S.panel, run: togglePanel }
     ], { anchor, alignRight: true });
@@ -1511,33 +1531,55 @@ async function restoreLegacy() {
   await refresh();
 }
 
-const ZOOM_STEPS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
-let zoomToast = null;
+const ICON_LEVELS = [
+  { tile: null, label: 'Detalhes' },
+  { tile: 72, label: 'Ícones pequenos' },
+  { tile: 100, label: 'Ícones médios' },
+  { tile: 140, label: 'Ícones grandes' },
+  { tile: 210, label: 'Ícones extra grandes' }
+];
+let levelToast = null;
 
-async function stepZoom(dir) {
-  const cur = S.zoom || 1;
-  let next;
-  if (dir === 0) next = 1;
-  else if (dir > 0) next = ZOOM_STEPS.find((z) => z > cur + 0.001) || ZOOM_STEPS[ZOOM_STEPS.length - 1];
-  else next = [...ZOOM_STEPS].reverse().find((z) => z < cur - 0.001) || ZOOM_STEPS[0];
-  if (next === cur) return;
-  S.zoom = await api.setZoom(next);
-  showZoom();
+function iconLevel() {
+  if (S.view === 'list') return 0;
+  const i = ICON_LEVELS.findIndex((l) => l.tile === S.tile);
+  return i > 0 ? i : 2;
 }
 
-function showZoom() {
-  const text = `Zoom ${Math.round(S.zoom * 100)}%`;
-  if (zoomToast && zoomToast.isConnected) {
-    zoomToast.querySelector('span:last-child').textContent = text;
-    clearTimeout(zoomToast._t);
-  } else {
-    zoomToast = document.createElement('div');
-    zoomToast.className = 'toast';
-    zoomToast.innerHTML = `<span class="badge-ico">${icon('search')}</span><span>${text}</span>`;
-    $('#toasts').appendChild(zoomToast);
+function applyTile() {
+  document.documentElement.style.setProperty('--tile', S.tile + 'px');
+}
+
+function setIconLevel(i, announce = false) {
+  i = Math.max(0, Math.min(ICON_LEVELS.length - 1, i));
+  if (i === iconLevel()) return;
+  if (i === 0) setView('list');
+  else {
+    S.tile = ICON_LEVELS[i].tile;
+    store.set('tile', S.tile);
+    applyTile();
+    if (S.view !== 'grid') setView('grid');
+    else { renderView(); paintSelection(); }
   }
-  const el = zoomToast;
-  el._t = setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 220); }, 1200);
+  renderActionbar();
+  renderStatus();
+  if (S.mode === 'settings') renderSettings();
+  if (announce) showLevel();
+}
+
+function showLevel() {
+  const text = ICON_LEVELS[iconLevel()].label;
+  if (levelToast && levelToast.isConnected) {
+    levelToast.querySelector('span:last-child').textContent = text;
+    clearTimeout(levelToast._t);
+  } else {
+    levelToast = document.createElement('div');
+    levelToast.className = 'toast';
+    levelToast.innerHTML = `<span class="badge-ico">${icon('grid')}</span><span>${text}</span>`;
+    $('#toasts').appendChild(levelToast);
+  }
+  const el = levelToast;
+  el._t = setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 220); }, 1000);
 }
 
 function bindZoom() {
@@ -1546,17 +1588,17 @@ function bindZoom() {
   window.addEventListener('wheel', (e) => {
     if (!e.ctrlKey) return;
     e.preventDefault();
+    if (S.mode !== 'browse') return;
     const now = performance.now();
     if (now - last > 400) acc = 0;
     last = now;
     acc += e.deltaY;
-    if (Math.abs(acc) >= 60) { stepZoom(acc < 0 ? 1 : -1); acc = 0; }
+    if (Math.abs(acc) >= 60) { setIconLevel(iconLevel() + (acc < 0 ? 1 : -1), true); acc = 0; }
   }, { passive: false });
   document.addEventListener('keydown', (e) => {
-    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-    if (e.key === '=' || e.key === '+') { e.preventDefault(); stepZoom(1); }
-    else if (e.key === '-' || e.key === '_') { e.preventDefault(); stepZoom(-1); }
-    else if (e.key === '0') { e.preventDefault(); stepZoom(0); }
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || S.mode !== 'browse') return;
+    if (e.key === '=' || e.key === '+') { e.preventDefault(); setIconLevel(iconLevel() + 1, true); }
+    else if (e.key === '-' || e.key === '_') { e.preventDefault(); setIconLevel(iconLevel() - 1, true); }
   }, true);
 }
 
@@ -1709,12 +1751,14 @@ function renderSettings() {
   view.innerHTML = `
     <div class="settings">
       <h3 class="set-title">Aparência</h3>
+      ${settingsCard('preview', 'Tema', 'Claro deixa o app branco, Escuro deixa preto. Sistema segue o Windows.',
+        segmented('theme', S.theme || 'system', [['system', 'Sistema'], ['light', 'Claro'], ['dark', 'Escuro']]))}
       ${settingsCard('view', 'Transparência', glassOff ? (IS_WIN ? 'Precisa do Windows 11.' : 'Disponível só no Windows 11.') : 'Deixa o fundo da janela translúcido, como vidro.',
         segmented('material', g.material, [['off', 'Desligada'], ['mica', 'Mica'], ['tabbed', 'Mica Alt'], ['acrylic', 'Acrílico']], glassOff))}
       ${settingsCard('panel', 'Intensidade', 'Quanto do fundo aparece através da janela.',
         segmented('level', g.level, [[1, 'Leve'], [2, 'Média'], [3, 'Forte']], glassOff || g.material === 'off'))}
-      ${settingsCard('search', 'Tamanho da interface', 'Também dá para usar <kbd>Ctrl</kbd> + roda do mouse.',
-        `<div class="zoom-ctl"><button class="btn" data-set-act="zoom-out" title="Diminuir">−</button><span>${Math.round((S.zoom || 1) * 100)}%</span><button class="btn" data-set-act="zoom-in" title="Aumentar">+</button><button class="btn" data-set-act="zoom-reset" ${(S.zoom || 1) === 1 ? 'disabled' : ''}>Restaurar</button></div>`)}
+      ${settingsCard('grid', 'Tamanho dos ícones', 'Também dá para usar <kbd>Ctrl</kbd> + roda do mouse na lista de arquivos.',
+        segmented('icons', iconLevel(), [[0, 'Detalhes'], [1, 'Pequenos'], [2, 'Médios'], [3, 'Grandes'], [4, 'Extra grandes']]))}
 
       <h3 class="set-title">Pastas</h3>
       <div class="set-card col">
@@ -1734,6 +1778,8 @@ function renderSettings() {
 async function settingsAction(btn) {
   if (btn.dataset.set) {
     const g = { ...(S.glass || { material: 'off', level: 2 }) };
+    if (btn.dataset.set === 'icons') { setIconLevel(Number(btn.dataset.value)); return; }
+    if (btn.dataset.set === 'theme') { S.theme = await api.setTheme(btn.dataset.value); renderSettings(); return; }
     if (btn.dataset.set === 'material') g.material = btn.dataset.value;
     else g.level = Number(btn.dataset.value);
     applyGlass(await api.setGlass(g));
@@ -1741,9 +1787,6 @@ async function settingsAction(btn) {
     return;
   }
   switch (btn.dataset.setAct) {
-    case 'zoom-in': await stepZoom(1); break;
-    case 'zoom-out': await stepZoom(-1); break;
-    case 'zoom-reset': await stepZoom(0); break;
     case 'add': await addSources(); break;
     case 'remove': {
       const src = btn.dataset.path;
@@ -1772,6 +1815,7 @@ function applyGlass(g) {
   S.glass = g || { material: 'off', level: 2 };
   const root = document.documentElement;
   root.dataset.glass = S.glassSupported ? S.glass.material : 'off';
+  root.classList.toggle('mica', root.dataset.glass !== 'off');
   root.dataset.glassLevel = String(S.glass.level);
 }
 
@@ -1795,9 +1839,10 @@ async function init() {
   S.legacy = st.legacy;
   S.sep = st.sep;
   applyAccent(st.accent);
-  document.documentElement.classList.toggle('mica', !!st.mica);
   S.glassSupported = !!st.mica;
-  S.zoom = st.zoom || 1;
+  S.theme = st.theme || 'system';
+  S.tile = ICON_LEVELS.some((l) => l.tile === store.get('tile', 100)) ? store.get('tile', 100) : 100;
+  applyTile();
   S.version = st.version;
   S.canUpdate = st.canUpdate;
   S.update = st.update;
@@ -1888,6 +1933,10 @@ async function applyLocation(loc, restore = false) {
   if (restore && loc.selected) S.selected = new Set([...loc.selected].filter((p) => S.byPath.has(p)));
   renderAll();
   $('#scroller').scrollTop = restore ? loc.scroll || 0 : 0;
+  const view = $('#view');
+  view.classList.remove('enter');
+  void view.offsetWidth;
+  view.classList.add('enter');
   saveTabs();
   return true;
 }

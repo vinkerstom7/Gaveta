@@ -28,7 +28,6 @@ protocol.registerSchemesAsPrivileged([
 if (!app.requestSingleInstanceLock()) app.quit();
 
 let win = null;
-let zoomSaveTimer = null;
 let config = null;
 let lastItems = new Map();
 const watchers = new Map();
@@ -42,18 +41,32 @@ function loadConfig() {
   try { data = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch {}
   const sources = Array.isArray(data.sources) ? data.sources.filter(s => typeof s === 'string' && s.length) : [];
   if (!sources.length) sources.push(app.getPath('downloads'));
-  return { sources: dedupe(sources), glass: cleanGlass(data.glass), zoom: cleanZoom(data.zoom) };
+  return { sources: dedupe(sources), glass: cleanGlass(data.glass), theme: ['system', 'light', 'dark'].includes(data.theme) ? data.theme : 'system' };
 }
 
-const MATERIALS = { off: 'mica', mica: 'mica', tabbed: 'tabbed', acrylic: 'acrylic' };
+const MATERIALS = { off: 'none', mica: 'mica', tabbed: 'tabbed', acrylic: 'acrylic' };
 
-function cleanZoom(z) {
-  const n = Number(z);
-  return Number.isFinite(n) ? Math.max(0.6, Math.min(2, Math.round(n * 100) / 100)) : 1;
+function glassOn() {
+  return MICA && config && config.glass.material !== 'off';
 }
 
 function overlayFor(c) {
-  return { color: MICA ? '#00000000' : c.bg, symbolColor: c.symbol, height: Math.round(36 * (config ? config.zoom : 1)) };
+  return { color: glassOn() ? '#00000000' : c.bg, symbolColor: c.symbol, height: 36 };
+}
+
+function applyWindowMaterial() {
+  if (!win) return;
+  const c = themeColors();
+  try {
+    if (glassOn()) {
+      win.setBackgroundColor('#00000000');
+      win.setBackgroundMaterial(MATERIALS[config.glass.material]);
+    } else {
+      if (MICA) win.setBackgroundMaterial('none');
+      win.setBackgroundColor(c.bg);
+    }
+    win.setTitleBarOverlay(overlayFor(c));
+  } catch {}
 }
 
 function cleanGlass(g) {
@@ -298,8 +311,8 @@ function createWindow() {
     show: false,
     title: 'Gaveta',
     icon: ICON,
-    backgroundColor: MICA ? '#00000000' : colors.bg,
-    backgroundMaterial: MICA ? MATERIALS[config.glass.material] : undefined,
+    backgroundColor: glassOn() ? '#00000000' : colors.bg,
+    backgroundMaterial: glassOn() ? MATERIALS[config.glass.material] : undefined,
     titleBarStyle: 'hidden',
     titleBarOverlay: overlayFor(colors),
     webPreferences: {
@@ -313,7 +326,7 @@ function createWindow() {
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
-  win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(config.zoom));
+  win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(1));
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { win = null; });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -328,11 +341,11 @@ function state() {
     platform: process.platform,
     legacy: legacy.detect(),
     mica: MICA,
-    zoom: config.zoom,
     version: APP_VERSION,
     update: updateState,
     canUpdate: !DEV,
     glass: config.glass,
+    theme: config.theme,
     sep: path.sep
   };
 }
@@ -483,21 +496,17 @@ ipcMain.handle('update:install', () => {
   setImmediate(() => updater.quitAndInstall(true, true));
 });
 
-ipcMain.handle('zoom:set', (_e, z) => {
-  config.zoom = cleanZoom(z);
-  if (win) {
-    win.webContents.setZoomFactor(config.zoom);
-    try { win.setTitleBarOverlay(overlayFor(themeColors())); } catch {}
-  }
-  clearTimeout(zoomSaveTimer);
-  zoomSaveTimer = setTimeout(saveConfig, 400);
-  return config.zoom;
+ipcMain.handle('theme:set', (_e, t) => {
+  config.theme = ['system', 'light', 'dark'].includes(t) ? t : 'system';
+  nativeTheme.themeSource = config.theme;
+  saveConfig();
+  return config.theme;
 });
 
 ipcMain.handle('glass:set', (_e, g) => {
   config.glass = cleanGlass(g);
   saveConfig();
-  if (MICA && win) { try { win.setBackgroundMaterial(MATERIALS[config.glass.material]); } catch {} }
+  applyWindowMaterial();
   return config.glass;
 });
 
@@ -542,7 +551,7 @@ nativeTheme.on('updated', () => {
   if (!win) return;
   const c = themeColors();
   try { win.setTitleBarOverlay(overlayFor(c)); } catch {}
-  if (!MICA) win.setBackgroundColor(c.bg);
+  if (!glassOn()) win.setBackgroundColor(c.bg);
   notify('theme', { accent: accent() });
 });
 
@@ -561,6 +570,7 @@ app.on('second-instance', () => {
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   config = loadConfig();
+  nativeTheme.themeSource = config.theme;
   registerProtocol();
   rewatch();
   createWindow();

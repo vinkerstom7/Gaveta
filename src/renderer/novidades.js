@@ -1,4 +1,13 @@
 const NOVIDADES = {
+  '1.2.7': [
+    'Tema claro: em Configurações → Aparência dá pra escolher Claro, Escuro ou seguir o sistema',
+    'O app ficou mais leve ao rolar, abrir pastas e carregar miniaturas'
+  ],
+  '1.2.6': [
+    'Ctrl + roda do mouse agora muda o tamanho dos ícones dos arquivos, como no Explorador',
+    'Novos tamanhos de ícone: pequenos, médios, grandes e extra grandes (em Visualizar)',
+    'A interface volta a ficar sempre em 100%'
+  ],
   '1.2.5': [
     'A Gaveta agora também funciona no Linux',
     'Miniaturas de fotos aparecem mesmo quando o sistema não consegue gerar',
