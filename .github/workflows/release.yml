@@ -1,0 +1,47 @@
+name: Lançar versão
+
+on:
+  push:
+    branches: [main, master]
+    paths: [package.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Conferir versão
+        id: version
+        shell: bash
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "number=$V" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" > /dev/null; then
+            echo "Versão $V já foi lançada, nada a fazer."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.version.outputs.new == 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependências
+        if: steps.version.outputs.new == 'true'
+        run: npm ci
+
+      - name: Gerar instalador e publicar
+        if: steps.version.outputs.new == 'true'
+        run: npx electron-builder --win nsis --x64 --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
