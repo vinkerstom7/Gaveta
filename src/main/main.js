@@ -9,6 +9,7 @@ const legacy = require('./legacy');
 const isWin = process.platform === 'win32';
 const MICA = isWin && parseInt(require('os').release().split('.')[2] || '0', 10) >= 22000;
 const DEV = !__dirname.includes('.asar');
+const APP_VERSION = (() => { try { return require('../../package.json').version; } catch { return app.getVersion(); } })();
 const LOG = path.join(__dirname, '..', '..', 'debug.log');
 function log(...args) {
   if (!DEV) return;
@@ -317,7 +318,7 @@ function state() {
     legacy: legacy.detect(),
     mica: MICA,
     zoom: config.zoom,
-    version: app.getVersion(),
+    version: APP_VERSION,
     update: updateState,
     canUpdate: !DEV,
     glass: config.glass,
@@ -463,7 +464,12 @@ ipcMain.handle('update:download', async () => {
 });
 
 ipcMain.handle('update:install', () => {
-  if (updater && updateState.state === 'ready') setImmediate(() => updater.quitAndInstall(true, true));
+  if (!updater || updateState.state !== 'ready') return;
+  for (const w of watchers.values()) { try { w.close(); } catch {} }
+  watchers.clear();
+  watchFolder(null);
+  app.removeAllListeners('window-all-closed');
+  setImmediate(() => updater.quitAndInstall(true, true));
 });
 
 ipcMain.handle('zoom:set', (_e, z) => {

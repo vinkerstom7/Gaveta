@@ -727,3 +727,41 @@ html[data-glass="mica"] .chrome, html[data-glass="tabbed"] .chrome, html[data-gl
   background: var(--accent); color: var(--on-accent);
 }
 .w-logo + .w-badge { bottom: 12px; }
+
+.settings-btn { margin-left: 4px; }
+.settings { max-width: 880px; margin: 0 auto; padding: 0 4px 16px; display: flex; flex-direction: column; gap: 3px; }
+.set-title { margin: 14px 0 6px; font-size: 13px; font-weight: 600; }
+.set-title:first-child { margin-top: 4px; }
+.set-card {
+  display: flex; align-items: center; gap: 14px; min-height: 58px; padding: 10px 14px;
+  border-radius: 4px; background: var(--card); border: 1px solid var(--card-stroke);
+}
+.set-card.col { flex-direction: column; align-items: stretch; gap: 0; padding: 0; }
+.set-card > .ico, .set-head > .ico { width: 18px; height: 18px; font-size: 18px; line-height: 18px; flex: none; }
+.set-card .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.set-card .t strong { font-weight: 400; font-size: 13px; line-height: 18px; }
+.set-card .t span { color: var(--text-2); font-size: 12px; line-height: 16px; }
+.set-card .ctl { flex: none; }
+.set-head { display: flex; align-items: center; gap: 14px; padding: 10px 14px; min-height: 58px; }
+.set-list { border-top: 1px solid var(--divider); padding: 4px 4px 4px 36px; }
+.set-row { display: flex; align-items: center; gap: 12px; padding: 6px 10px; border-radius: 4px; }
+.set-row:hover { background: var(--subtle-hover); }
+.set-row .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.set-row .t strong { font-weight: 400; }
+.set-row .t span { color: var(--text-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.set-card kbd, .about + .hint kbd {
+  font: 11px "Segoe UI", system-ui; padding: 0 4px; border-radius: 3px;
+  border: 1px solid var(--control-stroke); border-bottom-color: var(--control-stroke-bottom); background: var(--control);
+}
+.seg { display: inline-flex; padding: 2px; border-radius: 5px; background: var(--subtle-hover); border: 1px solid var(--control-stroke); }
+.seg button {
+  height: 26px; padding: 0 12px; border: 0; border-radius: 3px; background: transparent; color: var(--text-2); font-size: 12px;
+}
+.seg button:hover:not(:disabled) { color: var(--text); background: var(--subtle-hover); }
+.seg button.on { background: var(--card-solid); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .15); }
+.seg.off { opacity: .5; }
+.zoom-ctl { display: flex; align-items: center; gap: 6px; }
+.zoom-ctl > span { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
+.zoom-ctl .btn:not(:last-child) { width: 28px; padding: 0; }
+.about { display: flex; align-items: center; gap: 12px; }
+.about img { width: 40px; height: 40px; }

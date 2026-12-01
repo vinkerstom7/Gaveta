@@ -338,6 +338,7 @@ function renderBanner() {
 function titleText() {
   if (S.folder) return baseName(S.folder);
   if (S.mode === 'cleanup') return 'Limpeza';
+  if (S.mode === 'settings') return 'Configurações';
   if (S.cat === 'tudo') return S.source ? baseName(S.source) : 'Tudo';
   if (S.cat === 'recentes') return 'Recentes';
   return catLabel(S.cat);
@@ -346,6 +347,11 @@ function titleText() {
 function renderFilters() {
   const el = $('#filters');
   const where = S.source && !S.folder ? ` <span class="where">em ${esc(baseName(S.source))}</span>` : '';
+
+  if (S.mode === 'settings') {
+    el.innerHTML = `<div class="heading"><h1>Configurações</h1></div>`;
+    return;
+  }
 
   if (S.mode === 'cleanup') {
     el.innerHTML = `<div class="heading"><h1>Limpeza${where}</h1>
@@ -361,7 +367,7 @@ function renderFilters() {
 }
 
 function updateSearchPlaceholder() {
-  $('#search').placeholder = S.mode === 'cleanup' ? 'Pesquisar' : `Pesquisar em ${titleText()}`;
+  $('#search').placeholder = S.mode !== 'browse' ? 'Pesquisar' : `Pesquisar em ${titleText()}`;
 }
 
 let observer = null;
@@ -440,6 +446,7 @@ function renderListHead() {
 function renderView() {
   const view = $('#view');
   if (S.mode === 'cleanup') { tileCache = new Map(); elByPath = new Map(); renderListHead(); renderCleanup(); return; }
+  if (S.mode === 'settings') { tileCache = new Map(); elByPath = new Map(); renderListHead(); renderSettings(); return; }
 
   if (!S.loaded) { setViewHtml(''); return; }
 
@@ -512,7 +519,10 @@ function renderInspector() {
   const sel = selectedItems();
   let key, build;
 
-  if (S.mode === 'cleanup') {
+  if (S.mode === 'settings') {
+    key = 'settings|' + S.version;
+    build = () => `<div class="insp"><div class="about"><img src="assets/icon.png" alt=""><div><h2>Gaveta</h2><div class="kind">Versão ${esc(S.version || '')}</div></div></div><div class="hint">${icon('info')}<div>Seus downloads organizados, sem mover nada. Atalho para esta página: <kbd>Ctrl</kbd>+<kbd>,</kbd></div></div></div>`;
+  } else if (S.mode === 'cleanup') {
     key = 'cleanup';
     build = () => `<div class="insp"><h3>Como funciona</h3><div class="hint">${icon('info')}<div>Marque o que quer jogar fora e use o botão no fim da página. Tudo vai para a Lixeira do Windows, então dá para recuperar.</div></div></div>`;
   } else if (sel.length === 1) {
@@ -649,7 +659,6 @@ function renderActionbar() {
     ${cmd('sort', 'sort', 'Classificar', { menu: true, hideLabel: true })}
     ${cmd('view', S.view === 'list' ? 'list' : 'grid', 'Visualizar', { menu: true, hideLabel: true })}
     ${cmd('filter', 'filter', 'Filtro', { menu: true, dot: filtered, hideLabel: true })}
-    ${cmd('more', 'more', 'Ver mais', { iconOnly: true })}
     <span class="spacer"></span>
     ${cmd('panel', 'panel', 'Detalhes', { cls: S.panel ? 'on' : '', hideLabel: true })}`;
 }
@@ -1271,6 +1280,12 @@ function bindEvents() {
     }
   });
 
+  view.addEventListener('click', (e) => {
+    if (S.mode !== 'settings') return;
+    const b = e.target.closest('[data-set], [data-set-act]');
+    if (b && !b.disabled) settingsAction(b);
+  });
+
   view.addEventListener('change', (e) => {
     const cb = e.target.closest('[data-clean]');
     if (!cb) return;
@@ -1643,6 +1658,114 @@ function showWhatsNew() {
   }]);
 }
 
+function openSettings() {
+  if (S.mode === 'settings') return;
+  navigate({ mode: 'settings', folder: null });
+}
+
+function segmented(name, value, options, disabled = false) {
+  return `<div class="seg ${disabled ? 'off' : ''}" role="radiogroup">${options.map(([v, l]) =>
+    `<button data-set="${name}" data-value="${esc(String(v))}" class="${String(v) === String(value) ? 'on' : ''}" ${disabled ? 'disabled' : ''}>${esc(l)}</button>`).join('')}</div>`;
+}
+
+function settingsCard(iconName, title, desc, control) {
+  return `<div class="set-card">${icon(iconName)}<div class="t"><strong>${esc(title)}</strong>${desc ? `<span>${desc}</span>` : ''}</div><div class="ctl">${control}</div></div>`;
+}
+
+function updateStatusText() {
+  const u = S.update || {};
+  if (!S.canUpdate) return 'As atualizações funcionam na versão instalada.';
+  switch (u.state) {
+    case 'checking': return 'Procurando…';
+    case 'available': return `Versão ${esc(u.version)} disponível.`;
+    case 'downloading': return `Baixando atualização… ${u.percent || 0}%`;
+    case 'ready': return `Versão ${esc(u.version)} pronta para instalar.`;
+    case 'error': return 'Não deu para procurar agora. Tente de novo mais tarde.';
+    case 'none': return 'Você está na versão mais recente.';
+    default: return 'A Gaveta procura sozinha quando abre.';
+  }
+}
+
+function renderSettings() {
+  const view = $('#view');
+  const g = S.glass || { material: 'off', level: 2 };
+  const glassOff = !S.glassSupported;
+  const u = S.update || {};
+  const updateBtn = u.state === 'available'
+    ? `<button class="btn accent" data-set-act="download">Atualizar</button>`
+    : u.state === 'ready'
+      ? `<button class="btn accent" data-set-act="install">Reiniciar e atualizar</button>`
+      : `<button class="btn" data-set-act="check" ${!S.canUpdate || u.state === 'checking' || u.state === 'downloading' ? 'disabled' : ''}>Procurar atualizações</button>`;
+
+  const sources = S.sources.map((src) => `
+    <div class="set-row">
+      <span style="color:var(--c-pastas)">${icon('pastas')}</span>
+      <div class="t"><strong>${esc(baseName(src))}</strong><span>${esc(src)}</span></div>
+      <button class="btn" data-set-act="remove" data-path="${esc(src)}">Remover</button>
+    </div>`).join('');
+
+  view.innerHTML = `
+    <div class="settings">
+      <h3 class="set-title">Aparência</h3>
+      ${settingsCard('view', 'Transparência', glassOff ? 'Precisa do Windows 11.' : 'Deixa o fundo da janela translúcido, como vidro.',
+        segmented('material', g.material, [['off', 'Desligada'], ['mica', 'Mica'], ['tabbed', 'Mica Alt'], ['acrylic', 'Acrílico']], glassOff))}
+      ${settingsCard('panel', 'Intensidade', 'Quanto do fundo aparece através da janela.',
+        segmented('level', g.level, [[1, 'Leve'], [2, 'Média'], [3, 'Forte']], glassOff || g.material === 'off'))}
+      ${settingsCard('search', 'Tamanho da interface', 'Também dá para usar <kbd>Ctrl</kbd> + roda do mouse.',
+        `<div class="zoom-ctl"><button class="btn" data-set-act="zoom-out" title="Diminuir">−</button><span>${Math.round((S.zoom || 1) * 100)}%</span><button class="btn" data-set-act="zoom-in" title="Aumentar">+</button><button class="btn" data-set-act="zoom-reset" ${(S.zoom || 1) === 1 ? 'disabled' : ''}>Restaurar</button></div>`)}
+
+      <h3 class="set-title">Pastas</h3>
+      <div class="set-card col">
+        <div class="set-head">${icon('pastas')}<div class="t"><strong>Pastas na Gaveta</strong><span>A Gaveta mostra o que está dentro delas. Nada é movido.</span></div><button class="btn" data-set-act="add">${icon('plus')}Adicionar pasta</button></div>
+        ${sources ? `<div class="set-list">${sources}</div>` : ''}
+      </div>
+
+      <h3 class="set-title">Atualizações</h3>
+      ${settingsCard('refresh', `Gaveta ${esc(S.version || '')}`, updateStatusText(), updateBtn)}
+
+      <h3 class="set-title">Ajuda</h3>
+      ${settingsCard('info', 'Como funciona', 'Rever a apresentação da Gaveta.', '<button class="btn" data-set-act="welcome">Abrir</button>')}
+      ${settingsCard('check', 'O que há de novo', `O que mudou na versão ${esc(S.version || '')}.`, '<button class="btn" data-set-act="whatsnew">Abrir</button>')}
+    </div>`;
+}
+
+async function settingsAction(btn) {
+  if (btn.dataset.set) {
+    const g = { ...(S.glass || { material: 'off', level: 2 }) };
+    if (btn.dataset.set === 'material') g.material = btn.dataset.value;
+    else g.level = Number(btn.dataset.value);
+    applyGlass(await api.setGlass(g));
+    renderSettings();
+    return;
+  }
+  switch (btn.dataset.setAct) {
+    case 'zoom-in': await stepZoom(1); break;
+    case 'zoom-out': await stepZoom(-1); break;
+    case 'zoom-reset': await stepZoom(0); break;
+    case 'add': await addSources(); break;
+    case 'remove': {
+      const src = btn.dataset.path;
+      const ok = await confirmModal({
+        title: `Tirar “${baseName(src)}” da Gaveta?`,
+        body: 'A pasta e os arquivos continuam no seu computador. Ela só deixa de aparecer aqui.',
+        confirm: 'Tirar da Gaveta'
+      });
+      if (!ok) return;
+      const st = await api.removeSource(src);
+      S.sources = st.sources;
+      if (S.source && sameSource(S.source, src)) S.source = null;
+      await refresh();
+      break;
+    }
+    case 'check': S.manualCheck = true; S.updateDismissed = false; S.update = { state: 'checking' }; renderSettings(); api.checkUpdate(); return;
+    case 'download': S.update = await api.downloadUpdate(); renderBanner(); break;
+    case 'install': api.installUpdate(); return;
+    case 'welcome': showWelcome(); return;
+    case 'whatsnew': showWhatsNew(); return;
+  }
+  if (S.mode === 'settings') renderSettings();
+}
+
 function applyGlass(g) {
   S.glass = g || { material: 'off', level: 2 };
   const root = document.documentElement;
@@ -1686,6 +1809,7 @@ async function init() {
     }
     if (wasManual && u.state === 'available') { S.manualCheck = false; S.updateDismissed = false; }
     renderBanner();
+    if (S.mode === 'settings') renderSettings();
   });
   applyGlass(st.glass);
   renderChrome();
@@ -1831,6 +1955,7 @@ function renderNav() {
       add(part, { cat: 'tudo', mode: 'browse', source: root, folder: acc });
     }
   } else if (S.mode === 'cleanup') add('Limpeza', { cat: S.cat, mode: 'cleanup', source: S.source, folder: null });
+  else if (S.mode === 'settings') add('Configurações', { cat: S.cat, mode: 'settings', source: S.source, folder: null });
   else if (S.cat !== 'tudo') add(titleText(), { cat: S.cat, mode: 'browse', source: S.source, folder: null });
   if (!root && S.cat === 'tudo' && S.mode === 'browse') add('Tudo', { cat: 'tudo', mode: 'browse', source: null, folder: null });
   crumbs.push(`<span class="chev">${icon('chevronRight')}</span>`);
@@ -1844,7 +1969,7 @@ function renderStatus() {
   if (!el) return;
   const sel = selectedItems();
   const size = sel.reduce((n, i) => n + i.size, 0);
-  const left = S.mode === 'cleanup' ? '' : `<span>${plural(S.visible.length, 'item', 'itens')}</span>`;
+  const left = S.mode !== 'browse' ? '' : `<span>${plural(S.visible.length, 'item', 'itens')}</span>`;
   const mid = sel.length ? `<span class="sbar-sep"></span><span>${plural(sel.length, 'item selecionado', 'itens selecionados')}${size ? '  ' + fmtSize(size) : ''}</span>` : '';
   el.innerHTML = `${left}${mid}<span class="spacer"></span>
     <button class="sb-btn ${S.view === 'list' ? 'on' : ''}" data-setview="list" title="Detalhes">${icon('list')}</button>
@@ -1855,6 +1980,7 @@ function tabTitle(t) {
   if (t.folder) return baseName(t.folder);
   if (t.query) return `Pesquisa: ${t.query}`;
   if (t.mode === 'cleanup') return 'Limpeza';
+  if (t.mode === 'settings') return 'Configurações';
   if (t.cat === 'tudo') return t.source ? baseName(t.source) : 'Tudo';
   if (t.cat === 'recentes') return 'Recentes';
   return catLabel(t.cat);
@@ -1863,6 +1989,7 @@ function tabTitle(t) {
 function tabIcon(t) {
   if (t.folder || (t.cat === 'tudo' && t.source)) return { name: 'pastas', color: 'var(--c-pastas)' };
   if (t.mode === 'cleanup') return { name: 'limpeza', color: 'inherit' };
+  if (t.mode === 'settings') return { name: 'settings', color: 'inherit' };
   if (t.cat === 'tudo' || t.cat === 'recentes') return { name: t.cat, color: 'inherit' };
   return { name: t.cat, color: `var(--c-${t.cat})` };
 }
@@ -1953,7 +2080,7 @@ function restoreTabs() {
   const list = saved && Array.isArray(saved.list) && saved.list.length ? saved.list : [{}];
   S.tabs = list.slice(0, 20).map((t) => blankTab({
     cat: S.catById.has(t.cat) || t.cat === 'tudo' || t.cat === 'recentes' ? t.cat : 'tudo',
-    mode: t.mode === 'cleanup' ? 'cleanup' : 'browse',
+    mode: t.mode === 'cleanup' || t.mode === 'settings' ? t.mode : 'browse',
     source: typeof t.source === 'string' && S.sources.some((s) => sameSource(s, t.source)) ? t.source : null,
     folder: typeof t.folder === 'string' ? t.folder : null
   }));
@@ -1969,6 +2096,8 @@ function bindChrome() {
   $('#nav-fwd').onclick = goForward;
   $('#nav-up').onclick = goUp;
   $('#nav-refresh').onclick = () => refresh();
+  $('#nav-settings').innerHTML = icon('settings');
+  $('#nav-settings').onclick = openSettings;
 
   $('#address').addEventListener('click', (e) => {
     const c = e.target.closest('[data-crumb]');
@@ -2031,7 +2160,8 @@ function bindChrome() {
     if ($('#modal-root').firstChild) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const inField = e.target instanceof Element && e.target.matches('input, select, textarea');
-    if (ctrl && e.key.toLowerCase() === 't') { e.preventDefault(); newTab(); }
+    if (ctrl && e.key === ',') { e.preventDefault(); openSettings(); }
+    else if (ctrl && e.key.toLowerCase() === 't') { e.preventDefault(); newTab(); }
     else if (ctrl && e.key.toLowerCase() === 'w') { e.preventDefault(); closeTab(S.activeTab); }
     else if (ctrl && e.key === 'Tab') { e.preventDefault(); activateTab((S.activeTab + (e.shiftKey ? -1 : 1) + S.tabs.length) % S.tabs.length); }
     else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBack(); }
