@@ -19,7 +19,12 @@ e lançar só quando quiser.
 
 ## Instalar pela primeira vez
 
-Baixe o `Gaveta-Setup-x.y.z.exe` mais recente na página **Releases** do repositório.
+Baixe na página **Releases** do repositório:
+
+- **Windows:** `Gaveta-Setup-x.y.z.exe`
+- **Linux (qualquer distro):** `Gaveta-x.y.z-x86_64.AppImage` — dê permissão de execução e abra. Recebe atualizações pelo app.
+- **Linux (Ubuntu, Mint, Pop!_OS…):** `Gaveta-x.y.z-amd64.deb`
+
 Como o app não é assinado, o Windows mostra "O Windows protegeu o computador":
 clique em **Mais informações → Executar assim mesmo**.
 

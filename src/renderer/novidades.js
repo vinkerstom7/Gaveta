@@ -1,4 +1,9 @@
 const NOVIDADES = {
+  '1.2.5': [
+    'A Gaveta agora também funciona no Linux',
+    'Miniaturas de fotos aparecem mesmo quando o sistema não consegue gerar',
+    'Página de Configurações no botão de engrenagem ao lado da pesquisa (Ctrl+,)'
+  ],
   '1.2.4': [
     'Nova página de Configurações, no botão de engrenagem ao lado da pesquisa (Ctrl+,)',
     'Transparência, tamanho da interface, pastas e atualizações ficam todos num lugar só',

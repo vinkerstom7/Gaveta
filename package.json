@@ -1,10 +1,13 @@
 {
   "name": "gaveta",
   "productName": "Gaveta",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "Seus downloads organizados, sem mover nada.",
   "main": "src/main/main.js",
-  "author": "Gaveta",
+  "author": {
+    "name": "vinkerstom7",
+    "email": "vinkerstom7@users.noreply.github.com"
+  },
   "private": true,
   "scripts": {
     "start": "electron .",
@@ -47,7 +50,21 @@
         "provider": "github",
         "releaseType": "draft"
       }
-    ]
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "build/icon.png",
+      "category": "Utility",
+      "synopsis": "Seus downloads organizados, sem mover nada.",
+      "artifactName": "Gaveta-${version}-${arch}.${ext}",
+      "executableName": "gaveta"
+    },
+    "deb": {
+      "artifactName": "Gaveta-${version}-${arch}.${ext}"
+    }
   },
   "devDependencies": {
     "electron": "45.5.0",
@@ -55,5 +72,6 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.11"
-  }
+  },
+  "homepage": "https://github.com/vinkerstom7/Gaveta"
 }

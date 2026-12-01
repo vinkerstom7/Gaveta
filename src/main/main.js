@@ -171,6 +171,7 @@ async function isDirectory(file) {
   try { return (await fs.promises.stat(file)).isDirectory(); } catch { return false; }
 }
 
+const RAW_DECODE = new Set(['png', 'jpg', 'jpeg', 'jfif', 'bmp', 'gif']);
 const LOSSY_OK = new Set(['jpg', 'jpeg', 'jfif', 'heic', 'heif', 'avif', 'bmp', 'tif', 'tiff', 'arw', 'dng', 'cr2', 'cr3', 'nef', 'raf', 'orf', 'rw2']);
 const thumbDir = () => path.join(app.getPath('userData'), 'thumbs');
 
@@ -226,6 +227,16 @@ async function renderThumb(file, size) {
     else fromShell = true;
   }
   if (dir && !fromShell) return null;
+  if ((!img || img.isEmpty()) && !dir && RAW_DECODE.has(path.extname(file).slice(1).toLowerCase())) {
+    img = await runLimited(async () => {
+      const full = nativeImage.createFromPath(file);
+      if (full.isEmpty()) return null;
+      const { width, height } = full.getSize();
+      const scale = Math.min(1, size / Math.max(width, height));
+      return scale < 1 ? full.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'good' }) : full;
+    });
+    if (img && !img.isEmpty()) fromShell = true;
+  }
   if (!img || img.isEmpty()) {
     try { img = await app.getFileIcon(file, { size: 'large' }); } catch {}
   }

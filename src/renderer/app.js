@@ -1,6 +1,8 @@
 'use strict';
 
 const api = window.gaveta;
+const IS_WIN = navigator.userAgent.includes('Windows');
+const REVEAL_LABEL = IS_WIN ? 'Mostrar no Explorador' : 'Mostrar na pasta';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -524,7 +526,7 @@ function renderInspector() {
     build = () => `<div class="insp"><div class="about"><img src="assets/icon.png" alt=""><div><h2>Gaveta</h2><div class="kind">Versão ${esc(S.version || '')}</div></div></div><div class="hint">${icon('info')}<div>Seus downloads organizados, sem mover nada. Atalho para esta página: <kbd>Ctrl</kbd>+<kbd>,</kbd></div></div></div>`;
   } else if (S.mode === 'cleanup') {
     key = 'cleanup';
-    build = () => `<div class="insp"><h3>Como funciona</h3><div class="hint">${icon('info')}<div>Marque o que quer jogar fora e use o botão no fim da página. Tudo vai para a Lixeira do Windows, então dá para recuperar.</div></div></div>`;
+    build = () => `<div class="insp"><h3>Como funciona</h3><div class="hint">${icon('info')}<div>Marque o que quer jogar fora e use o botão no fim da página. Tudo vai para a Lixeira, então dá para recuperar.</div></div></div>`;
   } else if (sel.length === 1) {
     const it = sel[0];
     key = 'one|' + it.path + '|' + it.size + '|' + it.modified;
@@ -652,7 +654,7 @@ function renderActionbar() {
 
   el.innerHTML = `
     ${cmd('open', 'open', one && sel[0].dir ? 'Abrir pasta (Enter)' : 'Abrir (Enter)', { disabled: none || sel.length > 12, iconOnly: true })}
-    ${cmd('reveal', 'reveal', 'Mostrar no Explorador', { disabled: none, iconOnly: true })}
+    ${cmd('reveal', 'reveal', REVEAL_LABEL, { disabled: none, iconOnly: true })}
     ${cmd('copy', 'copy', one || none ? 'Copiar caminho (Ctrl+C)' : 'Copiar caminhos (Ctrl+C)', { disabled: none, iconOnly: true })}
     ${cmd('trash', 'trash', 'Excluir (Del)', { disabled: none, iconOnly: true })}
     <span class="sep"></span>
@@ -928,7 +930,7 @@ async function trashItems(items, after) {
   const size = items.reduce((n, i) => n + i.size, 0);
   const ok = await confirmModal({
     title: items.length === 1 ? 'Mover para a Lixeira?' : `Mover ${nf.format(items.length)} itens para a Lixeira?`,
-    body: `${names}\n\n${size ? fmtSize(size) + ' · ' : ''}Dá para recuperar pela Lixeira do Windows.`,
+    body: `${names}\n\n${size ? fmtSize(size) + ' · ' : ''}Dá para recuperar pela Lixeira.`,
     confirm: 'Mover para a Lixeira',
     danger: true
   });
@@ -1029,10 +1031,10 @@ function showMenu(x, y, items) {
     { label: folder ? 'Abrir' : one ? 'Abrir' : 'Abrir todos', icon: 'open', key: 'Enter', disabled: items.length > 12, run: () => runAction('open') },
     ...(folder ? [
       { label: 'Abrir em nova aba', icon: 'plus', run: () => newTab({ folder: it.path, source: rootOf(it.path) }) },
-      { label: 'Abrir no Explorador', icon: 'reveal', run: () => api.openFolder(it.path) }
+      { label: IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos', icon: 'reveal', run: () => api.openFolder(it.path) }
     ] : []),
     ...(one && !folder ? [{ label: 'Prévia rápida', icon: 'preview', key: 'Espaço', run: () => runAction('quicklook') }] : []),
-    { label: 'Mostrar no Explorador', icon: 'reveal', run: () => runAction('reveal') },
+    { label: REVEAL_LABEL, icon: 'reveal', run: () => runAction('reveal') },
     { label: one ? 'Copiar caminho' : 'Copiar caminhos', icon: 'copy', key: 'Ctrl+C', run: () => runAction('copy') },
     { sep: true },
     { label: 'Excluir', icon: 'trash', key: 'Del', danger: true, run: () => runAction('trash') }
@@ -1707,7 +1709,7 @@ function renderSettings() {
   view.innerHTML = `
     <div class="settings">
       <h3 class="set-title">Aparência</h3>
-      ${settingsCard('view', 'Transparência', glassOff ? 'Precisa do Windows 11.' : 'Deixa o fundo da janela translúcido, como vidro.',
+      ${settingsCard('view', 'Transparência', glassOff ? (IS_WIN ? 'Precisa do Windows 11.' : 'Disponível só no Windows 11.') : 'Deixa o fundo da janela translúcido, como vidro.',
         segmented('material', g.material, [['off', 'Desligada'], ['mica', 'Mica'], ['tabbed', 'Mica Alt'], ['acrylic', 'Acrílico']], glassOff))}
       ${settingsCard('panel', 'Intensidade', 'Quanto do fundo aparece através da janela.',
         segmented('level', g.level, [[1, 'Leve'], [2, 'Média'], [3, 'Forte']], glassOff || g.material === 'off'))}
