@@ -1634,7 +1634,7 @@ const WELCOME = [
   }
 ];
 
-function showWelcome(pages = WELCOME, onDone = null, { splash = false } = {}) {
+function showWelcome(pages = WELCOME, onDone = null) {
   const root = $('#modal-root');
   const count = pages.length;
   let step = 0;
@@ -1649,10 +1649,8 @@ function showWelcome(pages = WELCOME, onDone = null, { splash = false } = {}) {
     ${page.text ? `<p>${esc(page.text)}</p>` : ''}
     ${page.tips ? `<ul class="w-tips">${page.tips.map(([ic, t], i) => `<li style="--i:${i}">${icon(ic)}<span>${t}</span></li>`).join('')}</ul>` : ''}`;
 
-  if (splash) api.setSplash(true);
   root.innerHTML = `
-    <div class="modal-back${splash ? ' splash' : ''}">
-      ${splash ? '<div class="splash-drag"></div>' : ''}
+    <div class="modal-back">
       <div class="modal welcome" role="dialog" aria-modal="true" aria-label="${esc(pages[0].title)}">
         <div class="w-hero">
           ${pages.map((p, i) => `<div class="w-layer" data-i="${i}">${heroHtml(p.hero)}${p.badge ? `<span class="w-badge">${esc(p.badge)}</span>` : ''}</div>`).join('')}
@@ -1704,17 +1702,12 @@ function showWelcome(pages = WELCOME, onDone = null, { splash = false } = {}) {
       if (done) return;
       done = true;
       if (root.contains(back)) root.innerHTML = '';
-      if (splash) api.setSplash(false);
       $('#scroller').focus();
       if (onDone) onDone();
     };
-    if (splash) {
-      document.documentElement.classList.add('revealing');
-      setTimeout(() => document.documentElement.classList.remove('revealing'), 1100);
-    }
     back.classList.add('out');
     back.addEventListener('animationend', (e) => { if (e.target === back) finish(); });
-    setTimeout(finish, splash ? 900 : 260);
+    setTimeout(finish, 260);
   };
 
   const next = () => (step < count - 1 ? go(step + 1) : close());
@@ -1740,7 +1733,7 @@ function showWelcome(pages = WELCOME, onDone = null, { splash = false } = {}) {
   nextBtn.focus({ focusVisible: false });
 }
 
-function showWhatsNew(opts) {
+function showWhatsNew() {
   const items = (typeof NOVIDADES !== 'undefined' && NOVIDADES[S.version]) || [];
   showWelcome([{
     hero: 'logo',
@@ -1749,7 +1742,7 @@ function showWhatsNew(opts) {
     text: items.length ? '' : `A Gaveta foi atualizada para a versão ${S.version}.`,
     tips: items.length ? items.map((t) => ['check', esc(t)]) : null,
     done: 'Entendi'
-  }], null, opts);
+  }]);
 }
 
 function openSettings() {
@@ -1910,8 +1903,6 @@ async function init() {
   });
   applyGlass(st.glass);
   if (st.freshInstall) { store.set('welcomed', false); store.set('lastVersion', null); }
-  if (!store.get('welcomed', false)) showWelcome(WELCOME, null, { splash: true });
-  else if (S.canUpdate && store.get('lastVersion', null) !== S.version) showWhatsNew({ splash: true });
   renderChrome();
   restoreTabs();
   bindChrome();
@@ -1931,7 +1922,9 @@ async function init() {
   });
   await refresh();
   await applyLocation(S.tabs[S.activeTab], true);
-  if (!$('#modal-root').childElementCount) $('#scroller').focus();
+  $('#scroller').focus();
+  if (!store.get('welcomed', false)) setTimeout(() => showWelcome(), 300);
+  else if (S.canUpdate && store.get('lastVersion', null) !== S.version) setTimeout(showWhatsNew, 300);
 }
 
 const VIEW_KEYS = ['cat', 'source', 'mode', 'folder', 'query', 'month', 'size'];

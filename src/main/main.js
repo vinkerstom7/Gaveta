@@ -50,10 +50,8 @@ function glassOn() {
   return MICA && config && config.glass.material !== 'off';
 }
 
-let splashOn = false;
-
 function overlayFor(c) {
-  return { color: glassOn() || splashOn ? '#00000000' : c.bg, symbolColor: c.symbol, height: 36 };
+  return { color: glassOn() ? '#00000000' : c.bg, symbolColor: c.symbol, height: 36 };
 }
 
 const FRESH_MARK = path.join(path.dirname(process.execPath), 'fresh-install');
@@ -511,11 +509,6 @@ ipcMain.handle('update:install', () => {
   watchFolder(null);
   app.removeAllListeners('window-all-closed');
   setImmediate(() => updater.quitAndInstall(true, true));
-});
-
-ipcMain.on('splash', (_e, on) => {
-  splashOn = !!on;
-  if (win) try { win.setTitleBarOverlay(overlayFor(themeColors())); } catch {}
 });
 
 ipcMain.handle('theme:set', (_e, t) => {

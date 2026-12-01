@@ -1,7 +1,5 @@
 const NOVIDADES = {
   '1.2.9': [
-    'Nova tela de boas-vindas com fundo próprio, que aparece na primeira vez e depois de cada atualização',
-    'Ao fechar, o app aparece com uma animação',
     'Se desinstalar e instalar de novo, a apresentação aparece outra vez'
   ],
   '1.2.8': [
