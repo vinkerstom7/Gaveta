@@ -9,9 +9,15 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,27 +26,24 @@ jobs:
       - name: Conferir versão
         id: version
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           V=$(node -p "require('./package.json').version")
           echo "number=$V" >> "$GITHUB_OUTPUT"
-          if gh release view "v$V" > /dev/null 2>&1; then
+          DRAFT=$(gh release view "v$V" --json isDraft --jq .isDraft 2>/dev/null || echo "none")
+          if [ "$DRAFT" = "false" ]; then
             echo "Versão $V já foi lançada, nada a fazer."
             echo "new=false" >> "$GITHUB_OUTPUT"
           else
+            if [ "$DRAFT" = "true" ]; then gh release delete "v$V" --yes; fi
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Criar tag da versão
+      - name: Criar rascunho da versão
         if: steps.version.outputs.new == 'true'
         shell: bash
         run: |
-          TAG="v${{ steps.version.outputs.number }}"
-          if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
-            git tag "$TAG"
-            git push origin "$TAG"
-          fi
+          V="${{ steps.version.outputs.number }}"
+          gh release create "v$V" --draft --title "$V" --notes "Gaveta $V" --target "$GITHUB_SHA"
 
       - uses: actions/setup-node@v4
         if: steps.version.outputs.new == 'true'
@@ -52,8 +55,11 @@ jobs:
         if: steps.version.outputs.new == 'true'
         run: npm ci
 
-      - name: Gerar instalador e publicar
+      - name: Gerar instalador e enviar
         if: steps.version.outputs.new == 'true'
         run: npx electron-builder --win nsis --x64 --publish always
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publicar versão
+        if: steps.version.outputs.new == 'true'
+        shell: bash
+        run: gh release edit "v${{ steps.version.outputs.number }}" --draft=false --latest
