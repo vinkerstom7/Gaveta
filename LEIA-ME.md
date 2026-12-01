@@ -4,9 +4,11 @@ Seus downloads organizados, sem mover nada.
 
 ## Lançar uma atualização
 
-1. Abra `package.json` e aumente o número em `"version"` (ex.: `1.2.0` → `1.3.0`).
-2. No GitHub Desktop, escreva um resumo da mudança, clique em **Commit to main** e depois em **Push origin**.
-3. Pronto. Em uns 10 minutos o GitHub gera o instalador e publica a versão em **Releases**.
+1. Abra `package.json` e aumente o número em `"version"` (ex.: `1.2.2` → `1.2.3`).
+2. Abra `src/renderer/novidades.js` e adicione no topo o que mudou nessa versão, no mesmo formato
+   das outras. É isso que aparece na tela "O que há de novo" depois que o app atualiza.
+3. No GitHub Desktop, escreva um resumo da mudança, clique em **Commit to main** e depois em **Push origin**.
+4. Pronto. Em uns 3 minutos o GitHub gera o instalador e publica a versão em **Releases**.
    Dá para acompanhar na aba **Actions** do repositório.
 
 Quem tem a Gaveta instalada vê o aviso "Nova versão disponível" na próxima vez que abrir o app
