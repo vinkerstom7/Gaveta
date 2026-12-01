@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('gaveta', {
   trash: (paths) => ipcRenderer.invoke('trash', paths),
   copyPaths: (paths) => ipcRenderer.invoke('copyPaths', paths),
   addSources: () => ipcRenderer.invoke('sources:add'),
+  addDownloads: () => ipcRenderer.invoke('sources:downloads'),
+  resetApp: () => ipcRenderer.invoke('app:reset'),
   removeSource: (p) => ipcRenderer.invoke('sources:remove', p),
   duplicates: (paths) => ipcRenderer.invoke('duplicates', paths),
   checkUpdate: () => ipcRenderer.invoke('update:check'),

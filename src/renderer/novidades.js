@@ -1,4 +1,8 @@
 const NOVIDADES = {
+  '1.3.0': [
+    'Na primeira vez a Gaveta começa vazia e você escolhe as pastas, com atalho para usar Downloads',
+    'Novo botão Redefinir a Gaveta em Configurações → Ajuda, que volta tudo ao padrão e mostra a apresentação de novo'
+  ],
   '1.2.9': [
     'Se desinstalar e instalar de novo, a apresentação aparece outra vez'
   ],

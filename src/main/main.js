@@ -40,7 +40,6 @@ function loadConfig() {
   let data = {};
   try { data = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch {}
   const sources = Array.isArray(data.sources) ? data.sources.filter(s => typeof s === 'string' && s.length) : [];
-  if (!sources.length) sources.push(app.getPath('downloads'));
   return { sources: dedupe(sources), installToken: typeof data.installToken === 'string' ? data.installToken : null, glass: cleanGlass(data.glass), theme: ['system', 'light', 'dark'].includes(data.theme) ? data.theme : 'system' };
 }
 
@@ -447,6 +446,24 @@ ipcMain.handle('sources:add', async () => {
   saveConfig();
   rewatch();
   return state();
+});
+
+ipcMain.handle('sources:downloads', () => {
+  config.sources = dedupe([...config.sources, app.getPath('downloads')]);
+  saveConfig();
+  rewatch();
+  return state();
+});
+
+ipcMain.handle('app:reset', () => {
+  config = { sources: [], installToken: config.installToken, glass: cleanGlass(null), theme: 'system' };
+  nativeTheme.themeSource = 'system';
+  saveConfig();
+  rewatch();
+  lastScanSig = null;
+  applyWindowMaterial();
+  if (win) setImmediate(() => win.webContents.reload());
+  return true;
 });
 
 ipcMain.handle('sources:remove', (_e, p) => {

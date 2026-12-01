@@ -453,8 +453,8 @@ function renderView() {
   if (!S.loaded) { setViewHtml(''); return; }
 
   if (!S.sources.length) {
-    setViewHtml(emptyState('pastas', 'Nenhuma pasta na Gaveta', 'Adicione a pasta Downloads ou qualquer outra para começar.',
-      `<button class="btn accent" data-add>${icon('plus')}Adicionar pasta</button>`));
+    setViewHtml(emptyState('pastas', 'Escolha o que organizar', 'Diga quais pastas a Gaveta deve mostrar. Seus arquivos não saem do lugar.',
+      `<div class="empty-actions"><button class="btn accent" data-add-downloads>${icon('download')}Usar Downloads</button><button class="btn" data-add>${icon('plus')}Escolher pasta</button></div>`));
     return;
   }
 
@@ -1286,6 +1286,7 @@ function bindEvents() {
       renderAll();
       return;
     }
+    if (e.target.closest('[data-add-downloads]')) { addDownloads(); return; }
     if (e.target.closest('[data-add]')) { addSources(); return; }
     if (e.target.closest('[data-dupes]')) { scanDuplicates(); return; }
     const all = e.target.closest('[data-clean-all]');
@@ -1339,6 +1340,7 @@ function bindEvents() {
       await refresh();
       return;
     }
+    if (e.target.closest('[data-add-downloads]')) { addDownloads(); return; }
     if (e.target.closest('[data-add]')) { addSources(); return; }
     const cat = e.target.closest('[data-cat]');
     if (cat) { setCategory(cat.dataset.cat); return; }
@@ -1507,6 +1509,26 @@ async function addSources() {
   const st = await api.addSources();
   S.sources = st.sources;
   await refresh();
+}
+
+async function addDownloads() {
+  const st = await api.addDownloads();
+  S.sources = st.sources;
+  await refresh();
+}
+
+async function resetApp() {
+  const ok = await confirmModal({
+    title: 'Redefinir a Gaveta?',
+    body: 'Todas as pastas saem da Gaveta, as configurações voltam ao padrão e a apresentação aparece de novo.\n\nSeus arquivos não são apagados nem movidos.',
+    confirm: 'Redefinir',
+    danger: true
+  });
+  if (!ok) return;
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith('gaveta.')) localStorage.removeItem(k);
+  } catch {}
+  await api.resetApp();
 }
 
 async function restoreLegacy() {
@@ -1815,6 +1837,7 @@ function renderSettings() {
       <h3 class="set-title">Ajuda</h3>
       ${settingsCard('info', 'Como funciona', 'Rever a apresentação da Gaveta.', '<button class="btn" data-set-act="welcome">Abrir</button>')}
       ${settingsCard('check', 'O que há de novo', `O que mudou na versão ${esc(S.version || '')}.`, '<button class="btn" data-set-act="whatsnew">Abrir</button>')}
+      ${settingsCard('refresh', 'Redefinir a Gaveta', 'Tira todas as pastas, volta as configurações ao padrão e mostra a apresentação de novo. Nenhum arquivo é apagado.', '<button class="btn" data-set-act="reset">Redefinir</button>')}
     </div>`;
 }
 
@@ -1850,6 +1873,7 @@ async function settingsAction(btn) {
     case 'install': api.installUpdate(); return;
     case 'welcome': showWelcome(); return;
     case 'whatsnew': showWhatsNew(); return;
+    case 'reset': resetApp(); return;
   }
   if (S.mode === 'settings') renderSettings();
 }
