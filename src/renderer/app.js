@@ -1619,16 +1619,16 @@ const WELCOME = [
     tips: [
       ['drag', 'Arraste arquivos daqui direto para qualquer outro programa'],
       ['preview', '<kbd>Espaço</kbd> abre a prévia grande do arquivo'],
-      ['search', '<kbd>Ctrl</kbd>+<kbd>F</kbd> pesquisa, <kbd>Ctrl</kbd>+roda do mouse muda o tamanho'],
+      ['search', '<kbd>Ctrl</kbd>+<kbd>F</kbd> pesquisa, <kbd>Ctrl</kbd>+roda do mouse muda o tamanho dos ícones'],
       ['trash', '<kbd>Del</kbd> manda para a Lixeira, e dá para recuperar']
     ]
   },
   {
-    hero: ['limpeza', 'more', 'refresh'],
+    hero: ['limpeza', 'settings', 'refresh'],
     title: 'E tem mais',
     tips: [
       ['limpeza', 'A Limpeza encontra arquivos repetidos e coisas que você provavelmente não usa mais'],
-      ['more', 'No menu “…” você liga a transparência e adiciona outras pastas'],
+      ['settings', 'Nas Configurações você escolhe o tema, a transparência e adiciona outras pastas'],
       ['refresh', 'Quando sair versão nova, a Gaveta avisa e atualiza com um clique']
     ]
   }
@@ -1636,58 +1636,98 @@ const WELCOME = [
 
 function showWelcome(pages = WELCOME, onDone = null) {
   const root = $('#modal-root');
+  const count = pages.length;
   let step = 0;
-  const WELCOME_PAGES = pages;
+  let closing = false;
+
   const heroHtml = (hero) => {
-    if (hero === 'logo') return `<img class="w-logo" src="assets/icon.png" alt="">`;
-    return `<div class="w-icons">${hero.map((h) => `<span style="color:${S.catById.has(h) ? `var(--c-${h})` : 'var(--accent-text)'}">${icon(h)}</span>`).join('')}</div>`;
+    if (hero === 'logo') return `<div class="w-logo-wrap"><img class="w-logo" src="assets/icon.png" alt=""></div>`;
+    return `<div class="w-icons">${hero.map((h, i) => `<span style="--i:${i};color:${S.catById.has(h) ? `var(--c-${h})` : 'var(--accent-text)'}">${icon(h)}</span>`).join('')}</div>`;
   };
-  const render = () => {
-    const page = WELCOME_PAGES[step];
-    const last = step === WELCOME_PAGES.length - 1;
-    root.innerHTML = `
-      <div class="modal-back">
-        <div class="modal welcome" role="dialog" aria-modal="true">
-          <div class="w-hero">${heroHtml(page.hero)}${page.badge ? `<span class="w-badge">${esc(page.badge)}</span>` : ''}</div>
-          <div class="body">
-            <h2>${esc(page.title)}</h2>
-            ${page.text ? `<p>${esc(page.text)}</p>` : ''}
-            ${page.tips ? `<ul class="w-tips">${page.tips.map(([ic, t]) => `<li>${icon(ic)}<span>${t}</span></li>`).join('')}</ul>` : ''}
-          </div>
-          <div class="footer w-footer">
-            <div class="w-dots">${WELCOME_PAGES.length > 1 ? WELCOME_PAGES.map((_, i) => `<span class="${i === step ? 'on' : ''}"></span>`).join('') : ''}</div>
-            ${last ? '' : '<button class="btn" data-w="skip">Pular</button>'}
-            ${step > 0 ? '<button class="btn" data-w="prev">Voltar</button>' : ''}
-            <button class="btn accent" data-w="next">${last ? (page.done || 'Começar') : 'Próximo'}</button>
-          </div>
+  const bodyHtml = (page) => `
+    <h2>${esc(page.title)}</h2>
+    ${page.text ? `<p>${esc(page.text)}</p>` : ''}
+    ${page.tips ? `<ul class="w-tips">${page.tips.map(([ic, t], i) => `<li style="--i:${i}">${icon(ic)}<span>${t}</span></li>`).join('')}</ul>` : ''}`;
+
+  root.innerHTML = `
+    <div class="modal-back">
+      <div class="modal welcome" role="dialog" aria-modal="true" aria-label="${esc(pages[0].title)}">
+        <div class="w-hero">
+          ${pages.map((p, i) => `<div class="w-layer" data-i="${i}">${heroHtml(p.hero)}${p.badge ? `<span class="w-badge">${esc(p.badge)}</span>` : ''}</div>`).join('')}
+          <button class="w-close" data-w="skip" aria-label="Fechar">${icon('close')}</button>
         </div>
-      </div>`;
-    root.querySelector('[data-w="next"]').focus();
+        <div class="w-pages">
+          ${pages.map((p, i) => `<div class="w-page" data-i="${i}">${bodyHtml(p)}</div>`).join('')}
+        </div>
+        <div class="footer w-footer">
+          <div class="w-dots">${count > 1 ? pages.map((_, i) => `<button data-dot="${i}" aria-label="Página ${i + 1}"></button>`).join('') : ''}</div>
+          ${count > 1 ? '<button class="btn" data-w="prev"></button>' : ''}
+          <button class="btn accent" data-w="next"></button>
+        </div>
+      </div>
+    </div>`;
+
+  const modal = root.querySelector('.welcome');
+  const layers = [...root.querySelectorAll('.w-layer, .w-page')];
+  const dots = [...root.querySelectorAll('[data-dot]')];
+  const prevBtn = root.querySelector('[data-w="prev"]');
+  const nextBtn = root.querySelector('[data-w="next"]');
+
+  const go = (n) => {
+    if (closing) return;
+    step = Math.max(0, Math.min(count - 1, n));
+    const last = step === count - 1;
+    for (const el of layers) {
+      const i = Number(el.dataset.i);
+      el.classList.toggle('is-on', i === step);
+      el.classList.toggle('is-prev', i < step);
+      el.classList.toggle('is-next', i > step);
+      el.inert = i !== step;
+    }
+    dots.forEach((d, i) => { d.classList.toggle('on', i === step); d.setAttribute('aria-current', i === step ? 'step' : 'false'); });
+    if (prevBtn) prevBtn.textContent = step === 0 ? 'Pular' : 'Voltar';
+    nextBtn.textContent = last ? (pages[step].done || 'Começar') : 'Próximo';
+    modal.setAttribute('aria-label', pages[step].title);
   };
+
   const close = () => {
-    root.innerHTML = '';
+    if (closing) return;
+    closing = true;
     store.set('welcomed', true);
     store.set('lastVersion', S.version);
-    if (onDone) onDone();
     document.removeEventListener('keydown', onKey, true);
-    $('#scroller').focus();
+    const back = root.querySelector('.modal-back');
+    const finish = () => {
+      if (root.contains(back)) root.innerHTML = '';
+      $('#scroller').focus();
+      if (onDone) onDone();
+    };
+    back.classList.add('out');
+    back.addEventListener('animationend', finish, { once: true });
+    setTimeout(finish, 260);
   };
+
+  const next = () => (step < count - 1 ? go(step + 1) : close());
   const onKey = (e) => {
     e.stopPropagation();
     if (e.key === 'Escape') { e.preventDefault(); close(); }
-    else if (e.key === 'ArrowRight' || e.key === 'Enter') { e.preventDefault(); if (step < WELCOME_PAGES.length - 1) { step++; render(); } else close(); }
-    else if (e.key === 'ArrowLeft') { e.preventDefault(); if (step > 0) { step--; render(); } }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); if (step < count - 1) go(step + 1); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); go(step - 1); }
+    else if (e.key === 'Enter' && !e.target.closest?.('[data-w="prev"], [data-dot], .w-close')) { e.preventDefault(); next(); }
   };
   root.onclick = (e) => {
+    const dot = e.target.closest('[data-dot]');
+    if (dot) { go(Number(dot.dataset.dot)); return; }
     const b = e.target.closest('[data-w]');
     if (!b) return;
     if (b.dataset.w === 'skip') close();
-    else if (b.dataset.w === 'prev') { step--; render(); }
-    else if (step < WELCOME_PAGES.length - 1) { step++; render(); }
-    else close();
+    else if (b.dataset.w === 'prev') step === 0 ? close() : go(step - 1);
+    else next();
   };
+
   document.addEventListener('keydown', onKey, true);
-  render();
+  go(0);
+  nextBtn.focus({ focusVisible: false });
 }
 
 function showWhatsNew() {

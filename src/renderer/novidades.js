@@ -1,4 +1,8 @@
 const NOVIDADES = {
+  '1.2.8': [
+    'Apresentação nova: animações suaves, troca deslizante entre páginas e botão de fechar',
+    'Dá pra clicar nos pontinhos para pular direto para uma página'
+  ],
   '1.2.7': [
     'Tema claro: em Configurações → Aparência dá pra escolher Claro, Escuro ou seguir o sistema',
     'O app ficou mais leve ao rolar, abrir pastas e carregar miniaturas'
