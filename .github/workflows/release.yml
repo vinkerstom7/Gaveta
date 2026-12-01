@@ -14,8 +14,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-latest
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      new: ${{ steps.version.outputs.new }}
+      number: ${{ steps.version.outputs.number }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -45,21 +48,43 @@ jobs:
           V="${{ steps.version.outputs.number }}"
           gh release create "v$V" --draft --title "$V" --notes "Gaveta $V" --target "$GITHUB_SHA"
 
+  windows:
+    needs: prepare
+    if: needs.prepare.outputs.new == 'true'
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        if: steps.version.outputs.new == 'true'
         with:
           node-version: 22
           cache: npm
-
-      - name: Instalar dependências
-        if: steps.version.outputs.new == 'true'
-        run: npm ci
-
-      - name: Gerar instalador e enviar
-        if: steps.version.outputs.new == 'true'
+      - run: npm ci
+      - name: Gerar instalador do Windows
         run: npx electron-builder --win nsis --x64 --publish always
 
+  linux:
+    needs: prepare
+    if: needs.prepare.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Gerar AppImage e .deb
+        run: npx electron-builder --linux AppImage deb --x64 --publish always
+
+  publish:
+    needs: [prepare, windows, linux]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
       - name: Publicar versão
-        if: steps.version.outputs.new == 'true'
-        shell: bash
-        run: gh release edit "v${{ steps.version.outputs.number }}" --draft=false --latest
+        run: gh release edit "v${{ needs.prepare.outputs.number }}" --draft=false --latest --repo "$GITHUB_REPOSITORY"
