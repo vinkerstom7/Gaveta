@@ -1,4 +1,10 @@
 const NOVIDADES = {
+  '1.4.0': [
+    'Nova página Início com seus projetos, atalhos e o que chegou por último',
+    'Tópicos: junte arquivos de qualquer pasta sem mover nada',
+    'Barra lateral reorganizada, e os tipos de arquivo viraram abas em cima da lista',
+    'Clique direito completo: renomear (F2), recortar, copiar, colar, nova pasta, abrir com e propriedades'
+  ],
   '1.3.0': [
     'Na primeira vez a Gaveta começa vazia e você escolhe as pastas, com atalho para usar Downloads',
     'Novo botão Redefinir a Gaveta em Configurações → Ajuda, que volta tudo ao padrão e mostra a apresentação de novo'

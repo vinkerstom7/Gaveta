@@ -53,6 +53,12 @@ const S = {
   fwd: [],
   cat: 'tudo',
   source: null,
+  topic: null,
+  recent: false,
+  topics: [],
+  projectsRoot: null,
+  projects: null,
+  collapsed: store.get('collapsed', {}) || {},
   query: '',
   month: 'all',
   size: 'all',
@@ -66,6 +72,8 @@ const S = {
   legacy: null,
   sep: '\\',
   loaded: false,
+  clip: null,
+  renaming: null,
   clean: { selected: new Set(), dupes: null, scanning: false, done: 0, total: 0 }
 };
 
@@ -116,12 +124,23 @@ function tileSrc(item, size) { return isDirect(item) ? fileUrl(item.path) : thum
 function placeholder(cat) { return `<span class="ph" style="color:var(--c-${cat})">${icon(cat)}</span>`; }
 
 function rootItems() {
-  return S.source ? S.items.filter((i) => sameSource(i.source, S.source)) : S.items;
+  let list = S.source ? S.items.filter((i) => sameSource(i.source, S.source)) : S.items;
+  if (S.recent) {
+    const since = Date.now() - 7 * DAY;
+    list = list.filter((i) => i.date >= since);
+  }
+  return list;
 }
 
 function baseItems() {
-  return S.folder ? S.folderItems : rootItems();
+  return S.folder || S.topic ? S.folderItems : rootItems();
 }
+
+const TOPIC_HEX = { blue: '#4c8dff', purple: '#a78bfa', pink: '#f472b6', orange: '#fb923c', green: '#34d399', teal: '#2dd4bf', yellow: '#fbbf24', red: '#f87171' };
+const TOPIC_COLOR_NAMES = { blue: 'Azul', purple: 'Roxo', pink: 'Rosa', orange: 'Laranja', green: 'Verde', teal: 'Turquesa', yellow: 'Amarelo', red: 'Vermelho' };
+function topicById(id) { return S.topics.find((t) => t.id === id) || null; }
+function topicColor(t) { return TOPIC_HEX[t && t.color] || TOPIC_HEX.blue; }
+function isProjectsRoot(p) { return !!(S.projectsRoot && p && sameSource(p, S.projectsRoot)); }
 
 function matchCat(item, cat) {
   if (cat === 'tudo') return true;
@@ -182,7 +201,7 @@ let lastSig = null;
 async function refresh(fromWatch = false) {
   const scroller = $('#scroller');
   const top = scroller.scrollTop;
-  const [fresh, folder] = await Promise.all([api.scan(fromWatch && S.loaded), S.folder ? api.scanFolder(S.folder) : null]);
+  const [fresh, folder] = await Promise.all([api.scan(fromWatch && S.loaded), S.folder ? api.scanFolder(S.folder) : S.topic ? api.topicItems(S.topic) : null]);
   if (fresh.unchanged && !folder) return;
   const result = fresh.unchanged ? { items: S.items, sources: [...S.sourceInfo.values()] } : fresh;
   const sig = [...result.items, ...(folder && folder.ok ? folder.items : [])]
@@ -192,10 +211,13 @@ async function refresh(fromWatch = false) {
   lastSig = sig;
   S.items = result.items;
   if (folder && !folder.ok) {
-    toast('A pasta não existe mais', true);
-    S.folder = null;
+    if (S.topic) S.topic = null;
+    else {
+      toast('A pasta não existe mais', true);
+      S.folder = null;
+      api.unwatchFolder();
+    }
     S.folderItems = [];
-    api.unwatchFolder();
   } else {
     S.folderItems = folder ? folder.items : [];
   }
@@ -214,6 +236,7 @@ async function refresh(fromWatch = false) {
 let refreshTimer = null;
 function queueRefresh() {
   clearTimeout(refreshTimer);
+  if (S.renaming) { S.renaming.stale = true; return; }
   refreshTimer = setTimeout(() => refresh(true), 150);
 }
 
@@ -252,53 +275,70 @@ function renderSelection() {
   renderStatus();
 }
 
-function renderSidebar() {
-  const base = rootItems();
-  const counts = new Map();
-  let recent = 0;
-  const weekAgo = Date.now() - 7 * DAY;
-  for (const i of base) {
-    counts.set(i.cat, (counts.get(i.cat) || 0) + 1);
-    if (i.date >= weekAgo) recent++;
-  }
+function sidebarSection(id, title, addAttr, addTitle, body) {
+  const open = S.collapsed[id] !== true;
+  return `
+    <div class="nav-group ${open ? '' : 'closed'}">
+      <div class="nav-head">
+        <button class="nav-toggle" data-toggle="${id}" aria-expanded="${open}">${icon('chevron', 'tg')}<span>${esc(title)}</span></button>
+        <button class="nav-add" ${addAttr} title="${esc(addTitle)}" aria-label="${esc(addTitle)}">${icon('plus')}</button>
+      </div>
+      <div class="nav-body">${body}</div>
+    </div>`;
+}
 
-  const navItem = (id, label, count, colored = true) => `
-    <button class="nav-item ${S.cat === id && S.mode === 'browse' && !S.folder ? 'active' : ''}" data-cat="${id}" title="${esc(label)}">
-      <span class="glyph" ${colored ? `style="color:var(--c-${id})"` : ''}>${icon(id)}</span>
-      <span class="label">${esc(label)}</span>
+function renderSidebar() {
+  const weekAgo = Date.now() - 7 * DAY;
+  let recent = 0;
+  for (const i of S.items) if (i.date >= weekAgo) recent++;
+  const browseTop = S.mode === 'browse' && !S.folder && !S.topic;
+  const place = (attrs, ico, label, count, active) => `
+    <button class="nav-item ${active ? 'active' : ''}" ${attrs} title="${esc(label)}">
+      <span class="glyph">${icon(ico)}</span><span class="label">${esc(label)}</span>
       <span class="count">${count == null ? '' : nf.format(count)}</span>
     </button>`;
 
-  let html = '<div class="nav-section">' + navItem('tudo', 'Tudo', base.length, false) + navItem('recentes', 'Recentes', recent, false) + '</div>';
+  let html = '<div class="nav-section">'
+    + place('data-home', 'home', 'Início', null, S.mode === 'home')
+    + place('data-place="tudo"', 'tudo', 'Tudo', S.items.length, browseTop && !S.source && !S.recent)
+    + place('data-place="recent"', 'recentes', 'Recentes', recent, browseTop && !S.source && S.recent)
+    + place('data-mode="cleanup"', 'limpeza', 'Limpeza', null, S.mode === 'cleanup')
+    + '</div>';
 
-  for (const g of S.groups) {
-    const cats = S.cats.filter((c) => c.group === g.id && ((counts.get(c.id) || 0) > 0 || S.cat === c.id));
-    if (!cats.length) continue;
-    html += `<div class="nav-group"><div class="nav-title">${esc(g.label)}</div>`;
-    html += cats.map((c) => navItem(c.id, c.label, counts.get(c.id) || 0)).join('');
-    html += '</div>';
-  }
-
-  html += `<div class="nav-sep"></div>
-    <button class="nav-item ${S.mode === 'cleanup' ? 'active' : ''}" data-mode="cleanup" title="Limpeza">
-      <span class="glyph">${icon('limpeza')}</span><span class="label">Limpeza</span><span class="count"></span>
-    </button>
-    <div class="nav-sep"></div>`;
-
-  for (const src of S.sources) {
+  const sources = S.sources.map((src) => {
     const info = S.sourceInfo.get(src.toLowerCase());
     const broken = info && !info.ok;
-    const active = S.source && sameSource(S.source, src) && (S.folder || (S.cat === 'tudo' && S.mode === 'browse'));
-    html += `
-      <button class="nav-item ${active ? 'active' : ''} ${broken ? 'warn' : ''}" data-source="${esc(src)}"
-        title="${esc(broken ? src + ' (pasta não encontrada)' : src)}">
+    const active = S.mode === 'browse' && !S.topic && !S.recent && S.source && sameSource(S.source, src) && !isProjectsRoot(S.source);
+    return `
+      <button class="nav-item ${active ? 'active' : ''} ${broken ? 'warn' : ''}" data-source="${esc(src)}" title="${esc(broken ? src + ' (pasta não encontrada)' : src)}">
         <span class="glyph" style="color:var(--c-pastas)">${icon(broken ? 'warning' : 'pastas')}</span>
         <span class="label">${esc(baseName(src))}</span>
-        <span class="remove" data-remove="${esc(src)}" title="Remover da Gaveta">${icon('close')}</span>
+        <span class="remove" data-remove="${esc(src)}" title="Tirar da Gaveta">${icon('close')}</span>
         <span class="count">${info && info.ok ? nf.format(info.count) : ''}</span>
       </button>`;
+  }).join('') || `<button class="nav-item hint" data-add><span class="glyph">${icon('plus')}</span><span class="label">Adicionar pasta</span></button>`;
+  html += sidebarSection('pastas', 'Pastas', 'data-add', 'Adicionar pasta', sources);
+
+  if (S.projectsRoot) {
+    const list = (S.projects && S.projects.items) || [];
+    const body = list.map((p) => {
+      const active = S.folder && (sameSource(S.folder, p.path) || S.folder.toLowerCase().startsWith(p.path.toLowerCase() + S.sep));
+      return `
+        <button class="nav-item ${active ? 'active' : ''}" data-project="${esc(p.path)}" title="${esc(p.name)}">
+          <span class="glyph">${p.icon ? `<img class="nav-img" src="${fileUrl(p.icon)}" alt="" draggable="false">` : icon('project')}</span>
+          <span class="label">${esc(p.name)}</span>
+        </button>`;
+    }).join('') || `<div class="nav-empty">${S.projects ? 'Nenhum projeto nessa pasta' : 'Carregando…'}</div>`;
+    html += sidebarSection('projetos', 'Projetos', 'data-projects-root', 'Trocar a pasta dos projetos', body);
   }
-  html += `<button class="nav-item add" data-add title="Adicionar pasta"><span class="glyph">${icon('plus')}</span><span class="label">Adicionar pasta</span></button>`;
+
+  const topics = S.topics.map((t) => `
+    <button class="nav-item ${S.topic === t.id ? 'active' : ''}" data-topic="${esc(t.id)}" title="${esc(t.name)}">
+      <span class="glyph" style="color:${topicColor(t)}">${icon('tag')}</span>
+      <span class="label">${esc(t.name)}</span>
+      <span class="count">${nf.format(t.count)}</span>
+    </button>`).join('') || `<button class="nav-item hint" data-new-topic><span class="glyph">${icon('plus')}</span><span class="label">Criar um tópico</span></button>`;
+  html += sidebarSection('topicos', 'Tópicos', 'data-new-topic', 'Novo tópico', topics);
 
   $('#sidebar').innerHTML = html;
 }
@@ -337,18 +377,24 @@ function renderBanner() {
     </div>`;
 }
 
+function placeTitle(t) {
+  if (t.mode === 'home') return 'Início';
+  if (t.mode === 'cleanup') return 'Limpeza';
+  if (t.mode === 'settings') return 'Configurações';
+  if (t.folder) return baseName(t.folder);
+  if (t.topic) return (topicById(t.topic) || { name: 'Tópico' }).name;
+  if (t.recent) return 'Recentes';
+  if (t.source) return baseName(t.source);
+  return 'Tudo';
+}
+
 function titleText() {
-  if (S.folder) return baseName(S.folder);
-  if (S.mode === 'cleanup') return 'Limpeza';
-  if (S.mode === 'settings') return 'Configurações';
-  if (S.cat === 'tudo') return S.source ? baseName(S.source) : 'Tudo';
-  if (S.cat === 'recentes') return 'Recentes';
-  return catLabel(S.cat);
+  return placeTitle(S);
 }
 
 function renderFilters() {
   const el = $('#filters');
-  const where = S.source && !S.folder ? ` <span class="where">em ${esc(baseName(S.source))}</span>` : '';
+  const where = S.mode === 'cleanup' && S.source ? ` <span class="where">em ${esc(baseName(S.source))}</span>` : '';
 
   if (S.mode === 'settings') {
     el.innerHTML = `<div class="heading"><h1>Configurações</h1></div>`;
@@ -361,11 +407,27 @@ function renderFilters() {
     return;
   }
 
+  if (S.mode === 'home') { el.innerHTML = ''; return; }
+
+  const base = baseItems();
+  const counts = new Map();
+  for (const i of base) counts.set(i.cat, (counts.get(i.cat) || 0) + 1);
+  const types = [['tudo', 'Tudo', base.length], ...S.cats.filter((c) => counts.get(c.id) || S.cat === c.id).map((c) => [c.id, c.label, counts.get(c.id) || 0])];
+  const topic = S.topic && topicById(S.topic);
+  const head = `<div class="page-head">
+      ${topic ? `<span class="ph-ico" style="color:${topicColor(topic)}">${icon('tag')}</span>` : ''}
+      <h1>${esc(titleText())}</h1>${where}
+    </div>`;
+  const tabs = base.length ? `<div class="typetabs" role="tablist" aria-label="Tipos">${types.map(([id, label, n]) => `
+      <button class="tt ${S.cat === id ? 'on' : ''}" data-cat="${id}" role="tab" aria-selected="${S.cat === id}">
+        ${id === 'tudo' ? '' : `<span class="tt-dot" style="background:var(--c-${id})"></span>`}${esc(label)}<span class="tt-n">${nf.format(n)}</span>
+      </button>`).join('')}</div>` : '';
+
   const chips = [];
   if (S.query.trim()) chips.push(`<span class="chip">Pesquisa: “${esc(S.query.trim())}”<button data-clear="query" title="Limpar pesquisa">${icon('close')}</button></span>`);
   if (S.month !== 'all') chips.push(`<span class="chip">${esc(monthLabel(S.month))}<button data-clear="month" title="Remover filtro">${icon('close')}</button></span>`);
   if (S.size !== 'all') chips.push(`<span class="chip">${esc(SIZES[S.size])}<button data-clear="size" title="Remover filtro">${icon('close')}</button></span>`);
-  el.innerHTML = chips.length ? `<div class="chips">${chips.join('')}</div>` : '';
+  el.innerHTML = head + tabs + (chips.length ? `<div class="chips">${chips.join('')}</div>` : '');
 }
 
 function updateSearchPlaceholder() {
@@ -449,6 +511,8 @@ function renderView() {
   const view = $('#view');
   if (S.mode === 'cleanup') { tileCache = new Map(); elByPath = new Map(); renderListHead(); renderCleanup(); return; }
   if (S.mode === 'settings') { tileCache = new Map(); elByPath = new Map(); renderListHead(); renderSettings(); return; }
+  document.body.classList.toggle('home-mode', S.mode === 'home');
+  if (S.mode === 'home') { tileCache = new Map(); elByPath = new Map(); renderListHead(); renderHome(); return; }
 
   if (!S.loaded) { setViewHtml(''); return; }
 
@@ -462,7 +526,8 @@ function renderView() {
     if (S.query.trim()) setViewHtml(emptyState('search', 'Nada encontrado', `Nenhum item com “${esc(S.query.trim())}” aqui.`));
     else if (S.month !== 'all' || S.size !== 'all') setViewHtml(emptyState(S.cat === 'tudo' || S.cat === 'recentes' ? 'tudo' : S.cat, 'Nada com esses filtros', 'Tente outro mês ou tamanho.'));
     else if (S.folder) setViewHtml(emptyState('pastas', 'Esta pasta está vazia', ''));
-    else setViewHtml(emptyState(S.cat === 'tudo' ? 'tudo' : S.cat, 'Nada por aqui', S.cat === 'recentes' ? 'Nenhum download nos últimos 7 dias.' : 'Quando aparecer algo desse tipo, ele aparece aqui.'));
+    else if (S.topic && !S.folderItems.length) setViewHtml(emptyState('tag', 'Tópico vazio', 'Clique com o botão direito em qualquer arquivo e escolha “Adicionar a um tópico”.'));
+    else setViewHtml(emptyState(S.cat === 'tudo' ? 'tudo' : S.cat, 'Nada por aqui', S.recent ? 'Nada novo nos últimos 7 dias.' : 'Quando aparecer algo desse tipo, ele aparece aqui.'));
     return;
   }
 
@@ -524,6 +589,7 @@ function renderView() {
     el.classList.toggle('sel', S.selected.has(item.path));
     el.classList.remove('focus');
     elByPath.set(item.path, el);
+    el.classList.toggle('cut', isCut(item.path));
   }
 
   view.replaceChildren(...sections);
@@ -586,7 +652,7 @@ function inspectorSingle(item) {
         <button class="btn accent" data-act="open">${item.dir ? 'Abrir pasta' : 'Abrir'}</button>
         <div class="row2">
           <button class="btn" data-act="reveal">${icon('reveal')}Mostrar</button>
-          <button class="btn" data-act="copy">${icon('copy')}Copiar caminho</button>
+          <button class="btn" data-act="copypath">${icon('copy')}Copiar caminho</button>
         </div>
       </div>
       <div class="divider"></div>
@@ -617,7 +683,7 @@ function inspectorMulti(sel) {
         <button class="btn accent" data-act="open" ${sel.length > 12 ? 'disabled title="Selecione até 12 para abrir de uma vez"' : ''}>Abrir todos</button>
         <div class="row2">
           <button class="btn" data-act="reveal">${icon('reveal')}Mostrar</button>
-          <button class="btn" data-act="copy">${icon('copy')}Copiar caminhos</button>
+          <button class="btn" data-act="copypath">${icon('copy')}Copiar caminhos</button>
         </div>
       </div>
       <div class="divider"></div>
@@ -672,10 +738,14 @@ function renderActionbar() {
     return;
   }
 
+  const target = pasteTarget();
   el.innerHTML = `
-    ${cmd('open', 'open', one && sel[0].dir ? 'Abrir pasta (Enter)' : 'Abrir (Enter)', { disabled: none || sel.length > 12, iconOnly: true })}
-    ${cmd('reveal', 'reveal', REVEAL_LABEL, { disabled: none, iconOnly: true })}
-    ${cmd('copy', 'copy', one || none ? 'Copiar caminho (Ctrl+C)' : 'Copiar caminhos (Ctrl+C)', { disabled: none, iconOnly: true })}
+    ${cmd('newfolder', 'newfolder', 'Nova pasta (Ctrl+Shift+N)', { disabled: !target, iconOnly: true })}
+    <span class="sep"></span>
+    ${cmd('cut', 'cut', 'Recortar (Ctrl+X)', { disabled: none, iconOnly: true })}
+    ${cmd('copyfile', 'copy', 'Copiar (Ctrl+C)', { disabled: none, iconOnly: true })}
+    ${cmd('paste', 'paste', 'Colar (Ctrl+V)', { disabled: !target, iconOnly: true })}
+    ${cmd('rename', 'rename', 'Renomear (F2)', { disabled: !one, iconOnly: true })}
     ${cmd('trash', 'trash', 'Excluir (Del)', { disabled: none, iconOnly: true })}
     <span class="sep"></span>
     ${cmd('sort', 'sort', 'Classificar', { menu: true, hideLabel: true })}
@@ -799,11 +869,11 @@ async function scanDuplicates() {
 }
 
 function setCategory(cat) {
-  navigate({ cat, mode: 'browse', folder: null });
+  navigate({ cat, mode: 'browse' });
 }
 
 function setMode(mode) {
-  navigate({ mode, folder: null });
+  navigate({ ...PLACE, mode, source: mode === 'cleanup' ? S.source : null });
 }
 
 function selectOnly(path) {
@@ -1043,21 +1113,57 @@ function closeFlyout() {
   flyoutItems = [];
 }
 
+function pasteTarget() {
+  return S.folder || S.source || (S.sources.length === 1 ? S.sources[0] : null);
+}
+
+function isCut(p) {
+  return !!(S.clip && S.clip.cut && S.clip.set.has(p));
+}
+
+function paintCut() {
+  for (const [p, el] of elByPath) el.classList.toggle('cut', isCut(p));
+}
+
 function showMenu(x, y, items) {
   const one = items.length === 1;
   const it = items[0];
   const folder = one && it.dir;
   openFlyout([
-    { label: folder ? 'Abrir' : one ? 'Abrir' : 'Abrir todos', icon: 'open', key: 'Enter', disabled: items.length > 12, run: () => runAction('open') },
+    { label: one ? 'Abrir' : 'Abrir todos', icon: 'open', key: 'Enter', disabled: items.length > 12, run: () => runAction('open') },
     ...(folder ? [
       { label: 'Abrir em nova aba', icon: 'plus', run: () => newTab({ folder: it.path, source: rootOf(it.path) }) },
       { label: IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos', icon: 'reveal', run: () => api.openFolder(it.path) }
     ] : []),
-    ...(one && !folder ? [{ label: 'Prévia rápida', icon: 'preview', key: 'Espaço', run: () => runAction('quicklook') }] : []),
-    { label: REVEAL_LABEL, icon: 'reveal', run: () => runAction('reveal') },
-    { label: one ? 'Copiar caminho' : 'Copiar caminhos', icon: 'copy', key: 'Ctrl+C', run: () => runAction('copy') },
+    ...(one && !folder ? [
+      { label: 'Prévia rápida', icon: 'preview', key: 'Espaço', run: () => runAction('quicklook') },
+      ...(IS_WIN ? [{ label: 'Abrir com…', icon: 'openwith', run: () => api.openWith(it.path) }] : [])
+    ] : []),
+    { sep: true },
+    { label: 'Recortar', icon: 'cut', key: 'Ctrl+X', run: () => runAction('cut') },
+    { label: 'Copiar', icon: 'copy', key: 'Ctrl+C', run: () => runAction('copy') },
+    ...(folder ? [{ label: 'Colar aqui dentro', icon: 'paste', run: () => pasteInto(it.path) }] : []),
+    { label: 'Renomear', icon: 'rename', key: 'F2', disabled: !one, run: () => runAction('rename') },
+    { sep: true },
+    { label: one ? 'Copiar caminho' : 'Copiar caminhos', icon: 'copy', key: 'Ctrl+Shift+C', run: () => runAction('copypath') },
+    ...(folder ? [] : [{ label: REVEAL_LABEL, icon: 'reveal', run: () => runAction('reveal') }]),
+    { label: 'Adicionar a um tópico', icon: 'tag', run: () => topicPicker(x, y, items) },
+    ...(S.topic ? [{ label: 'Tirar deste tópico', icon: 'close', run: () => runAction('untopic') }] : []),
+    { label: 'Propriedades', icon: 'info', key: 'Alt+Enter', run: () => runAction('props') },
     { sep: true },
     { label: 'Excluir', icon: 'trash', key: 'Del', danger: true, run: () => runAction('trash') }
+  ], { x, y });
+}
+
+function showBackgroundMenu(x, y) {
+  const target = pasteTarget();
+  openFlyout([
+    { label: 'Nova pasta', icon: 'newfolder', key: 'Ctrl+Shift+N', disabled: !target, run: () => newFolder() },
+    { label: 'Colar', icon: 'paste', key: 'Ctrl+V', disabled: !target, run: () => pasteInto(target) },
+    { sep: true },
+    { label: 'Selecionar tudo', icon: 'check', key: 'Ctrl+A', disabled: !S.visible.length, run: () => { S.selected = new Set(S.visible.map((i) => i.path)); renderSelection(); } },
+    { label: 'Atualizar', icon: 'refresh', key: 'F5', run: () => refresh() },
+    ...(target ? [{ sep: true }, { label: IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos', icon: 'reveal', run: () => api.openFolder(target) }] : [])
   ], { x, y });
 }
 
@@ -1069,11 +1175,178 @@ function runAction(act) {
   switch (act) {
     case 'open': return openItems(sel);
     case 'reveal': if (sel[0]) api.reveal(sel[0].path); return;
-    case 'copy': return copyPaths(sel);
+    case 'copypath': return copyPaths(sel);
+    case 'copy': case 'copyfile': return clipItems(sel, false);
+    case 'paste': return pasteInto(pasteTarget());
+    case 'newfolder': return newFolder();
+    case 'untopic': return removeFromTopic(sel);
+    case 'cut': return clipItems(sel, true);
+    case 'rename': if (sel.length === 1) startRename(sel[0]); return;
+    case 'props': return showProps(sel);
     case 'trash': return trashItems(sel);
     case 'clear': S.selected.clear(); renderSelection(); return;
     case 'quicklook': return openQuicklook();
   }
+}
+
+function clipItems(items, cut) {
+  if (!items.length) return;
+  const paths = items.map((i) => i.path);
+  S.clip = { paths, set: new Set(paths), cut };
+  api.clipSet(paths);
+  paintCut();
+  const n = items.length;
+  toast(cut ? (n === 1 ? 'Recortado. Cole com Ctrl+V' : `${nf.format(n)} itens recortados`) : (n === 1 ? 'Copiado' : `${nf.format(n)} itens copiados`));
+}
+
+async function pasteInto(dir) {
+  if (!dir) { toast('Abra uma pasta para colar', true); return; }
+  const external = await api.clipGet();
+  let paths, move = false;
+  const sameAsClip = S.clip && external.length === S.clip.paths.length && external.every((p) => S.clip.set.has(p));
+  if (external.length && !sameAsClip) paths = external;
+  else if (S.clip) { paths = S.clip.paths; move = S.clip.cut; }
+  if (!paths || !paths.length) { toast('Nada para colar', true); return; }
+  const res = await api.paste(paths, dir, move);
+  if (res.error) { toast('Não dá para colar aqui', true); return; }
+  if (move) { S.clip = null; paintCut(); }
+  if (res.done.length) {
+    toast(move ? `${plural(res.done.length, 'item movido', 'itens movidos')}` : `${plural(res.done.length, 'item colado', 'itens colados')}`);
+    S.selected = new Set(res.done);
+    S.focus = res.done[res.done.length - 1];
+  }
+  if (res.failed) toast(`${plural(res.failed, 'item não pôde', 'itens não puderam')} ser colado${res.failed === 1 ? '' : 's'}`, true);
+  await refresh();
+}
+
+async function newFolder() {
+  closeFlyout();
+  const dir = pasteTarget();
+  if (!dir) { toast('Abra uma pasta para criar outra dentro', true); return; }
+  const res = await api.mkdir(dir);
+  if (res.error) { toast('Não deu para criar a pasta', true); return; }
+  await refresh();
+  const item = S.byPath.get(res.path);
+  if (item && elByPath.has(res.path)) {
+    selectOnly(res.path);
+    renderSelection();
+    ensureVisible(res.path);
+    startRename(item);
+  } else toast('Pasta criada');
+}
+
+const RENAME_ERRORS = {
+  name: 'Esse nome não pode ser usado',
+  exists: 'Já existe um item com esse nome',
+  busy: 'O arquivo está aberto em outro programa',
+  denied: 'Não dá para renomear esse item',
+  fail: 'Não deu para renomear'
+};
+
+function startRename(item) {
+  const el = elByPath.get(item.path);
+  if (!el || S.renaming) return;
+  const label = el.querySelector('.name, .nm');
+  if (!label) return;
+  ensureVisible(item.path);
+  const input = document.createElement('input');
+  input.className = 'rename';
+  input.value = item.name;
+  input.spellcheck = false;
+  input.setAttribute('aria-label', 'Novo nome');
+  label.replaceWith(input);
+  el.draggable = false;
+  el.classList.add('renaming');
+  S.renaming = { path: item.path, stale: false };
+  const dot = item.dir ? -1 : item.name.lastIndexOf('.');
+  input.focus();
+  input.setSelectionRange(0, dot > 0 ? dot : item.name.length);
+
+  let done = false;
+  const finish = async (commit) => {
+    if (done) return;
+    done = true;
+    const value = input.value.trim();
+    let target = item.path;
+    if (commit && value && value !== item.name) {
+      const res = await api.rename(item.path, value);
+      if (res.error) toast(RENAME_ERRORS[res.error] || RENAME_ERRORS.fail, true);
+      else target = res.path;
+    }
+    const stale = S.renaming && S.renaming.stale;
+    S.renaming = null;
+    input.replaceWith(label);
+    el.draggable = true;
+    el.classList.remove('renaming');
+    if (target !== item.path) {
+      S.selected = new Set([target]);
+      S.focus = S.anchor = target;
+      await refresh();
+    } else if (stale) await refresh(true);
+    $('#scroller').focus();
+  };
+  for (const ev of ['mousedown', 'click', 'dblclick', 'contextmenu']) input.addEventListener(ev, (e) => e.stopPropagation());
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+
+async function showProps(items) {
+  if (!items.length) return;
+  const one = items.length === 1 ? items[0] : null;
+  const root = $('#modal-root');
+  const rowsHtml = (info) => {
+    const rows = [];
+    if (one) {
+      rows.push(['Tipo', one.dir ? 'Pasta' : `${catLabel(one.cat)}${one.ext ? ' (.' + one.ext.toLowerCase() + ')' : ''}`]);
+      rows.push(['Local', dirName(one.path)]);
+    } else {
+      rows.push(['Itens', nf.format(items.length)]);
+      const dirs = new Set(items.map((i) => dirName(i.path)));
+      rows.push(['Local', dirs.size === 1 ? [...dirs][0] : 'Vários lugares']);
+    }
+    if (!info) rows.push(['Tamanho', 'Calculando…']);
+    else {
+      rows.push(['Tamanho', `${fmtSize(info.size)} (${nf.format(info.size)} bytes)${info.partial ? '+' : ''}`]);
+      if (info.dirs || (!one || one.dir)) rows.push(['Contém', `${plural(info.files, 'arquivo', 'arquivos')}, ${plural(info.dirs, 'pasta', 'pastas')}`]);
+      if (one && info.items[0]) {
+        const f = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long', timeStyle: 'short' });
+        rows.push(['Criado', f.format(info.items[0].created)]);
+        rows.push(['Modificado', f.format(info.items[0].modified)]);
+      }
+    }
+    return rows.map(([k, v]) => `<div class="pr-k">${esc(k)}</div><div class="pr-v">${esc(v)}</div>`).join('');
+  };
+  root.innerHTML = `
+    <div class="modal-back">
+      <div class="modal prop-dlg" role="dialog" aria-modal="true" aria-label="Propriedades">
+        <div class="body">
+          <div class="pr-head"><span class="pr-ico">${icon(one ? (one.dir ? 'pastas' : one.cat) : 'tudo')}</span><h2>${esc(one ? one.name : `${nf.format(items.length)} itens`)}</h2></div>
+          <div class="pr-grid">${rowsHtml(null)}</div>
+        </div>
+        <div class="footer"><button class="btn accent" data-m="ok">Fechar</button></div>
+      </div>
+    </div>`;
+  const prevFocus = document.activeElement;
+  const close = () => {
+    document.removeEventListener('keydown', onKey, true);
+    root.innerHTML = '';
+    if (prevFocus && prevFocus.focus) prevFocus.focus();
+  };
+  const onKey = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); close(); }
+  };
+  document.addEventListener('keydown', onKey, true);
+  root.querySelector('[data-m="ok"]').onclick = close;
+  root.querySelector('.modal-back').addEventListener('mousedown', (e) => { if (e.target === e.currentTarget) close(); });
+  root.querySelector('[data-m="ok"]').focus();
+  const info = await api.props(items.map((i) => i.path));
+  const grid = root.querySelector('.pr-grid');
+  if (grid) grid.innerHTML = rowsHtml(info);
 }
 
 function setSort(key) {
@@ -1261,9 +1534,14 @@ function bindEvents() {
   });
 
   view.addEventListener('contextmenu', (e) => {
+    if (S.mode !== 'browse') return;
     const item = itemFromEvent(e);
-    if (!item || S.mode !== 'browse') return;
     e.preventDefault();
+    if (!item) {
+      if (S.selected.size) { S.selected.clear(); renderSelection(); }
+      if (S.sources.length) showBackgroundMenu(e.clientX, e.clientY);
+      return;
+    }
     if (!S.selected.has(item.path)) { selectOnly(item.path); renderSelection(); }
     showMenu(e.clientX, e.clientY, selectedItems());
   });
@@ -1327,39 +1605,78 @@ function bindEvents() {
     const remove = e.target.closest('[data-remove]');
     if (remove) {
       e.stopPropagation();
-      const src = remove.dataset.remove;
-      const ok = await confirmModal({
-        title: `Tirar “${baseName(src)}” da Gaveta?`,
-        body: 'A pasta e os arquivos continuam no seu computador — ela só deixa de aparecer aqui.',
-        confirm: 'Tirar da Gaveta'
-      });
-      if (!ok) return;
-      const st = await api.removeSource(src);
-      S.sources = st.sources;
-      if (S.source && sameSource(S.source, src)) S.source = null;
-      await refresh();
+      removeSource(remove.dataset.remove);
+      return;
+    }
+    const toggle = e.target.closest('[data-toggle]');
+    if (toggle) {
+      const id = toggle.dataset.toggle;
+      S.collapsed = { ...S.collapsed, [id]: S.collapsed[id] !== true };
+      store.set('collapsed', S.collapsed);
+      renderSidebar();
       return;
     }
     if (e.target.closest('[data-add-downloads]')) { addDownloads(); return; }
     if (e.target.closest('[data-add]')) { addSources(); return; }
-    const cat = e.target.closest('[data-cat]');
-    if (cat) { setCategory(cat.dataset.cat); return; }
+    if (e.target.closest('[data-new-topic]')) { createTopic(); return; }
+    if (e.target.closest('[data-projects-root]')) { chooseProjectsRoot(); return; }
+    if (e.target.closest('[data-home]')) { navigate({ ...PLACE, mode: 'home' }); return; }
+    const placeBtn = e.target.closest('[data-place]');
+    if (placeBtn) { navigate({ ...PLACE, recent: placeBtn.dataset.place === 'recent' }); return; }
     if (e.target.closest('[data-mode="cleanup"]')) { setMode('cleanup'); return; }
+    const topic = e.target.closest('[data-topic]');
+    if (topic) { navigate({ ...PLACE, topic: topic.dataset.topic }); return; }
+    const project = e.target.closest('[data-project]');
+    if (project) { enterFolder(project.dataset.project); return; }
     const src = e.target.closest('[data-source]');
-    if (src) navigate({ source: src.dataset.source, cat: 'tudo', mode: 'browse', folder: null });
+    if (src) navigate({ ...PLACE, source: src.dataset.source });
   });
+
+  const sidebarTarget = (el) => {
+    if (el.dataset.source) return { ...PLACE, source: el.dataset.source };
+    if (el.dataset.topic) return { ...PLACE, topic: el.dataset.topic };
+    if (el.dataset.project) return { ...PLACE, folder: el.dataset.project, source: rootOf(el.dataset.project) };
+    if (el.dataset.place) return { ...PLACE, recent: el.dataset.place === 'recent' };
+    if (el.dataset.home != null) return { mode: 'home' };
+    if (el.dataset.mode) return { ...PLACE, mode: el.dataset.mode };
+    return null;
+  };
 
   $('#sidebar').addEventListener('auxclick', (e) => {
     if (e.button !== 1) return;
-    const el = e.target.closest('[data-cat], [data-source], [data-mode]');
-    if (!el) return;
+    const el = e.target.closest('.nav-item');
+    const loc = el && sidebarTarget(el);
+    if (!loc) return;
     e.preventDefault();
-    if (el.dataset.cat) newTab({ cat: el.dataset.cat });
-    else if (el.dataset.source) newTab({ source: el.dataset.source });
-    else newTab({ mode: 'cleanup' });
+    newTab(loc);
+  });
+
+  $('#sidebar').addEventListener('contextmenu', (e) => {
+    const el = e.target.closest('.nav-item');
+    const loc = el && sidebarTarget(el);
+    if (!loc) return;
+    e.preventDefault();
+    const items = [{ label: 'Abrir em nova aba', icon: 'plus', run: () => newTab(loc) }];
+    if (el.dataset.topic) {
+      const t = topicById(el.dataset.topic);
+      if (!t) return;
+      items.push(
+        { label: 'Renomear', icon: 'rename', run: () => renameTopic(t) },
+        { label: 'Mudar cor', icon: 'tag', run: () => openFlyout(Object.keys(TOPIC_HEX).map((c) => ({ label: TOPIC_COLOR_NAMES[c], radio: t.color === c, run: () => setTopicColor(t, c) })), { x: e.clientX, y: e.clientY }) },
+        { sep: true },
+        { label: 'Excluir tópico', icon: 'trash', danger: true, run: () => deleteTopic(t) }
+      );
+    } else if (el.dataset.source || el.dataset.project) {
+      const p = el.dataset.source || el.dataset.project;
+      items.push({ label: IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos', icon: 'reveal', run: () => api.openFolder(p) });
+      if (el.dataset.source) items.push({ sep: true }, { label: 'Tirar da Gaveta', icon: 'close', danger: true, run: () => removeSource(p) });
+    }
+    openFlyout(items, { x: e.clientX, y: e.clientY });
   });
 
   $('#filters').addEventListener('click', (e) => {
+    const tt = e.target.closest('[data-cat]');
+    if (tt) { setCategory(tt.dataset.cat); return; }
     const clear = e.target.closest('[data-clear]');
     if (!clear) return;
     const key = clear.dataset.clear;
@@ -1488,8 +1805,22 @@ function bindEvents() {
       e.preventDefault();
       S.selected = new Set(S.visible.map((i) => i.path));
       renderSelection();
-    } else if (ctrl && e.key.toLowerCase() === 'c') {
+    } else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'c') {
       if (S.selected.size) { e.preventDefault(); copyPaths(selectedItems()); }
+    } else if (ctrl && e.key.toLowerCase() === 'c') {
+      if (S.selected.size) { e.preventDefault(); clipItems(selectedItems(), false); }
+    } else if (ctrl && e.key.toLowerCase() === 'x') {
+      if (S.selected.size) { e.preventDefault(); clipItems(selectedItems(), true); }
+    } else if (ctrl && e.key.toLowerCase() === 'v') {
+      e.preventDefault(); pasteInto(pasteTarget());
+    } else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault(); newFolder();
+    } else if (e.key === 'F2') {
+      if (S.selected.size === 1) { e.preventDefault(); startRename(selectedItems()[0]); }
+    } else if (e.key === 'F5') {
+      e.preventDefault(); refresh();
+    } else if (e.altKey && e.key === 'Enter') {
+      if (S.selected.size) { e.preventDefault(); showProps(selectedItems()); }
     } else if (e.key === 'Enter') {
       if (S.selected.size) { e.preventDefault(); openItems(selectedItems()); }
     } else if (e.key === 'Delete') {
@@ -1509,6 +1840,140 @@ async function addSources() {
   const st = await api.addSources();
   S.sources = st.sources;
   await refresh();
+}
+
+async function removeSource(src) {
+  const ok = await confirmModal({
+    title: `Tirar “${baseName(src)}” da Gaveta?`,
+    body: 'A pasta e os arquivos continuam no seu computador. Ela só deixa de aparecer aqui.',
+    confirm: 'Tirar da Gaveta'
+  });
+  if (!ok) return;
+  const st = await api.removeSource(src);
+  S.sources = st.sources;
+  if (S.source && sameSource(S.source, src)) S.source = null;
+  await refresh();
+}
+
+function promptModal({ title, label, value = '', confirm }) {
+  return new Promise((resolve) => {
+    const root = $('#modal-root');
+    root.innerHTML = `
+      <div class="modal-back">
+        <form class="modal prompt" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+          <div class="body"><h2>${esc(title)}</h2>
+            <label class="field"><span>${esc(label)}</span><input type="text" maxlength="80" spellcheck="false" value="${esc(value)}"></label>
+          </div>
+          <div class="footer">
+            <button class="btn accent" type="submit">${esc(confirm)}</button>
+            <button class="btn" type="button" data-m="no">Cancelar</button>
+          </div>
+        </form>
+      </div>`;
+    const prevFocus = document.activeElement;
+    const input = root.querySelector('input');
+    const submit = root.querySelector('[type="submit"]');
+    const sync = () => { submit.disabled = !input.value.trim(); };
+    const close = (v) => {
+      document.removeEventListener('keydown', onKey, true);
+      root.innerHTML = '';
+      if (prevFocus && prevFocus.focus) prevFocus.focus();
+      resolve(v);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    input.addEventListener('input', sync);
+    root.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); if (input.value.trim()) close(input.value.trim()); });
+    root.querySelector('[data-m="no"]').onclick = () => close(null);
+    sync();
+    input.focus();
+    input.select();
+  });
+}
+
+async function createTopic(paths = []) {
+  closeFlyout();
+  const name = await promptModal({ title: 'Novo tópico', label: 'Nome', confirm: 'Criar', value: '' });
+  if (!name) return null;
+  const res = await api.topicCreate(name, paths);
+  S.topics = res.topics;
+  renderSidebar();
+  if (paths.length) toast(`${plural(paths.length, 'item adicionado', 'itens adicionados')} a “${name}”`);
+  else navigate({ ...PLACE, topic: res.id });
+  return res.id;
+}
+
+async function renameTopic(t) {
+  closeFlyout();
+  const name = await promptModal({ title: 'Renomear tópico', label: 'Nome', confirm: 'Salvar', value: t.name });
+  if (!name || name === t.name) return;
+  S.topics = await api.topicUpdate(t.id, { name });
+  renderAll();
+}
+
+async function setTopicColor(t, color) {
+  S.topics = await api.topicUpdate(t.id, { color });
+  renderAll();
+}
+
+async function deleteTopic(t) {
+  closeFlyout();
+  const ok = await confirmModal({
+    title: `Excluir o tópico “${t.name}”?`,
+    body: 'Só o tópico some. Os arquivos continuam onde estão.',
+    confirm: 'Excluir tópico',
+    danger: true
+  });
+  if (!ok) return;
+  S.topics = await api.topicDelete(t.id);
+  if (S.topic === t.id) await navigate({ ...PLACE, mode: 'home' });
+  else renderAll();
+}
+
+async function addToTopic(id, items) {
+  const res = await api.topicAdd(id, items.map((i) => i.path));
+  S.topics = res.topics;
+  const t = topicById(id);
+  renderSidebar();
+  toast(res.added ? `${plural(res.added, 'item adicionado', 'itens adicionados')} a “${t ? t.name : 'tópico'}”` : 'Já estava no tópico');
+}
+
+async function removeFromTopic(items) {
+  if (!S.topic || !items.length) return;
+  S.topics = await api.topicRemove(S.topic, items.map((i) => i.path));
+  for (const i of items) S.selected.delete(i.path);
+  const res = await api.topicItems(S.topic);
+  S.folderItems = res.ok ? res.items : [];
+  S.byPath = new Map([...S.items, ...S.folderItems].map((i) => [i.path, i]));
+  renderAll();
+}
+
+function topicPicker(x, y, items) {
+  openFlyout([
+    { head: 'Adicionar a um tópico' },
+    ...S.topics.map((t) => ({ label: t.name, icon: 'tag', run: () => { closeFlyout(); addToTopic(t.id, items); } })),
+    ...(S.topics.length ? [{ sep: true }] : []),
+    { label: 'Novo tópico…', icon: 'plus', run: () => createTopic(items.map((i) => i.path)) }
+  ], { x, y });
+}
+
+async function chooseProjectsRoot() {
+  const st = await api.setProjectsRoot();
+  if (st.projectsRoot !== S.projectsRoot) {
+    S.projectsRoot = st.projectsRoot;
+    S.collapsed = { ...S.collapsed, projetos: false };
+    store.set('collapsed', S.collapsed);
+    await loadProjects();
+  }
+}
+
+async function loadProjects() {
+  if (!S.projectsRoot) { S.projects = null; renderSidebar(); if (S.mode === 'home') renderHome(); return; }
+  S.projects = await api.projects();
+  renderSidebar();
+  if (S.mode === 'home') renderHome();
 }
 
 async function addDownloads() {
@@ -1795,6 +2260,126 @@ function updateStatusText() {
   }
 }
 
+function relTime(ms) {
+  if (!ms) return '';
+  const d = Date.now() - ms;
+  if (d < 60 * 1000) return 'agora';
+  if (d < 60 * 60 * 1000) return `há ${Math.floor(d / 60000)} min`;
+  if (d < DAY) return `há ${Math.floor(d / 3600000)} h`;
+  if (d < 2 * DAY) return 'ontem';
+  if (d < 30 * DAY) return `há ${Math.floor(d / DAY)} dias`;
+  return shortDate(ms, new Date(ms).getFullYear() !== new Date().getFullYear());
+}
+
+function initials(name) {
+  const parts = name.replace(/[-_.]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  return ((parts[0] || '?')[0] + (parts[1] ? parts[1][0] : (parts[0] || '').slice(1, 2))).toUpperCase();
+}
+
+function renderHome() {
+  const view = $('#view');
+  const proj = S.projects;
+  let projects;
+  if (!S.projectsRoot) {
+    projects = `
+      <div class="home-empty">
+        <span class="he-ico">${icon('project')}</span>
+        <div><strong>Destaque seus projetos</strong><span>Escolha a pasta onde ficam seus projetos (por exemplo Documentos\GitHub). Cada pasta dentro dela vira um card aqui.</span></div>
+        <button class="btn accent" data-projects-root>Escolher pasta</button>
+      </div>`;
+  } else if (!proj) {
+    projects = `<div class="home-loading">Procurando projetos…</div>`;
+  } else if (!proj.ok) {
+    projects = `<div class="home-empty"><span class="he-ico">${icon('warning')}</span><div><strong>Pasta não encontrada</strong><span>${esc(S.projectsRoot)}</span></div><button class="btn" data-projects-root>Escolher outra</button></div>`;
+  } else if (!proj.items.length) {
+    projects = `<div class="home-empty"><span class="he-ico">${icon('project')}</span><div><strong>Nenhum projeto ainda</strong><span>Não há pastas dentro de ${esc(baseName(S.projectsRoot))}.</span></div><button class="btn" data-projects-root>Trocar pasta</button></div>`;
+  } else {
+    projects = `<div class="proj-grid">${proj.items.map((p) => `
+      <button class="proj-card" data-open-project="${esc(p.path)}" title="${esc(p.path)}">
+        <div class="pc-top">
+          <span class="pc-ico">${p.icon ? `<img src="${fileUrl(p.icon)}" alt="" draggable="false" decoding="async" class="${/pack_icon/i.test(p.icon) ? 'pixel' : ''}">` : `<span class="pc-ini">${esc(initials(p.name))}</span>`}</span>
+          ${p.git ? '<span class="pc-badge">Git</span>' : ''}
+        </div>
+        <div class="pc-name">${esc(p.name)}</div>
+        <div class="pc-desc">${p.desc ? esc(p.desc) : '<span class="muted">Sem descrição</span>'}</div>
+        <div class="pc-meta">${plural(p.count, 'item', 'itens')} · ${esc(relTime(p.modified))}</div>
+      </button>`).join('')}</div>`;
+  }
+
+  const shortcuts = [
+    ...S.sources.map((src) => `
+      <button class="sc" data-home-source="${esc(src)}" title="${esc(src)}">
+        <span class="sc-ico folder">${icon('pastas')}</span><span class="sc-name">${esc(baseName(src))}</span>
+        <span class="sc-n">${(() => { const i = S.sourceInfo.get(src.toLowerCase()); return i && i.ok ? plural(i.count, 'item', 'itens') : ''; })()}</span>
+      </button>`),
+    ...S.topics.map((t) => `
+      <button class="sc" data-home-topic="${esc(t.id)}" title="${esc(t.name)}">
+        <span class="sc-ico" style="color:${topicColor(t)};background:color-mix(in srgb, ${topicColor(t)} 16%, transparent)">${icon('tag')}</span><span class="sc-name">${esc(t.name)}</span>
+        <span class="sc-n">${plural(t.count, 'item', 'itens')}</span>
+      </button>`),
+    `<button class="sc add" data-new-topic><span class="sc-ico">${icon('plus')}</span><span class="sc-name">Novo tópico</span><span class="sc-n">Junte arquivos</span></button>`
+  ].join('');
+
+  const recent = S.items.filter((i) => !i.dir).sort((a, b) => b.date - a.date).slice(0, 8);
+  const recentHtml = recent.length ? recent.map((it) => `
+      <button class="rc" data-home-recent="${esc(it.path)}" title="${esc(it.name)}">
+        <span class="rc-thumb"><img src="${tileSrc(it, 64)}" alt="" draggable="false" decoding="async" loading="lazy" ${isDirect(it) && it.size < 64 * 1024 ? 'class="pixel"' : ''}>${placeholder(it.cat)}</span>
+        <span class="rc-text"><span class="rc-name">${esc(it.name)}</span><span class="rc-meta">${esc(catLabel(it.cat))} · ${esc(relTime(it.date))}</span></span>
+      </button>`).join('') : `<div class="home-loading">Nada ainda.</div>`;
+
+  view.innerHTML = `
+    <div class="home">
+      <div class="home-main">
+        <section class="home-sec">
+          <div class="hs-head"><h2>Projetos</h2>${S.projectsRoot ? `<span class="hs-sub">${esc(baseName(S.projectsRoot))}</span><span class="spacer"></span><button class="btn subtle" data-projects-root>Trocar pasta</button>` : ''}</div>
+          ${projects}
+        </section>
+        <section class="home-sec">
+          <div class="hs-head"><h2>Atalhos</h2></div>
+          <div class="sc-grid">${shortcuts}</div>
+        </section>
+      </div>
+      <aside class="home-side">
+        <div class="hs-head"><h2>Chegou por último</h2><span class="spacer"></span><button class="btn subtle" data-home-allrecent>Ver tudo</button></div>
+        <div class="rc-list">${recentHtml}</div>
+      </aside>
+    </div>`;
+  for (const img of view.querySelectorAll('.rc-thumb img, .pc-ico img')) {
+    img.addEventListener('load', () => img.parentElement.classList.add('loaded'), { once: true });
+    img.addEventListener('error', () => img.remove(), { once: true });
+  }
+}
+
+function bindHome() {
+  const view = $('#view');
+  view.addEventListener('click', (e) => {
+    if (S.mode !== 'home') return;
+    const t = e.target.closest('[data-open-project], [data-home-source], [data-home-topic], [data-home-recent], [data-home-allrecent], [data-projects-root], [data-new-topic]');
+    if (!t) return;
+    if (t.dataset.openProject) enterFolder(t.dataset.openProject);
+    else if (t.dataset.homeSource) navigate({ ...PLACE, source: t.dataset.homeSource });
+    else if (t.dataset.homeTopic) navigate({ ...PLACE, topic: t.dataset.homeTopic });
+    else if (t.dataset.homeRecent) {
+      const it = S.byPath.get(t.dataset.homeRecent);
+      if (it) openItems([it]);
+    } else if (t.dataset.homeAllrecent != null) navigate({ ...PLACE, recent: true });
+    else if (t.dataset.projectsRoot != null) chooseProjectsRoot();
+    else if (t.dataset.newTopic != null) createTopic();
+  });
+  view.addEventListener('contextmenu', (e) => {
+    if (S.mode !== 'home') return;
+    const t = e.target.closest('[data-open-project], [data-home-source], [data-home-recent]');
+    if (!t) return;
+    e.preventDefault();
+    const p = t.dataset.openProject || t.dataset.homeSource || t.dataset.homeRecent;
+    const loc = t.dataset.homeSource ? { ...PLACE, source: p } : { ...PLACE, folder: p, source: rootOf(p) };
+    openFlyout([
+      ...(t.dataset.homeRecent ? [] : [{ label: 'Abrir em nova aba', icon: 'plus', run: () => newTab(loc) }]),
+      { label: t.dataset.homeRecent ? REVEAL_LABEL : IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos', icon: 'reveal', run: () => (t.dataset.homeRecent ? api.reveal(p) : api.openFolder(p)) }
+    ], { x: e.clientX, y: e.clientY });
+  });
+}
+
 function renderSettings() {
   const view = $('#view');
   const g = S.glass || { material: 'off', level: 2 };
@@ -1908,6 +2493,8 @@ async function init() {
   applyAccent(st.accent);
   S.glassSupported = !!st.mica;
   S.theme = st.theme || 'system';
+  S.topics = st.topics || [];
+  S.projectsRoot = st.projectsRoot || null;
   S.tile = ICON_LEVELS.some((l) => l.tile === store.get('tile', 100)) ? store.get('tile', 100) : 100;
   applyTile();
   S.version = st.version;
@@ -1932,7 +2519,9 @@ async function init() {
   bindChrome();
   bindZoom();
   bindEvents();
+  bindHome();
   renderAll();
+  if (S.projectsRoot && S.mode !== 'home') loadProjects();
   api.onChanged(queueRefresh);
   api.onTheme((t) => applyAccent(t.accent));
   api.onDuplicatesProgress(({ done, total }) => {
@@ -1951,19 +2540,22 @@ async function init() {
   else if (S.canUpdate && store.get('lastVersion', null) !== S.version) setTimeout(showWhatsNew, 300);
 }
 
-const VIEW_KEYS = ['cat', 'source', 'mode', 'folder', 'query', 'month', 'size'];
+const VIEW_KEYS = ['cat', 'source', 'mode', 'folder', 'topic', 'recent', 'query', 'month', 'size'];
 
 function snapshot() {
-  return { cat: S.cat, source: S.source, mode: S.mode, folder: S.folder };
+  return { cat: S.cat, source: S.source, mode: S.mode, folder: S.folder, topic: S.topic, recent: S.recent };
 }
 
 function sameLoc(a, b) {
-  return a.cat === b.cat && a.mode === b.mode && (a.folder || '') === (b.folder || '') && (a.source || '') === (b.source || '');
+  return a.cat === b.cat && a.mode === b.mode && (a.folder || '') === (b.folder || '') && (a.source || '') === (b.source || '')
+    && (a.topic || '') === (b.topic || '') && !!a.recent === !!b.recent;
 }
+
+const PLACE = { cat: 'tudo', mode: 'browse', source: null, folder: null, topic: null, recent: false };
 
 function rootOf(p) {
   const lower = p.toLowerCase();
-  return S.sources.filter((s) => lower === s.toLowerCase() || lower.startsWith(s.toLowerCase().replace(/[\\/]$/, '') + '\\') || lower.startsWith(s.toLowerCase() + '/'))
+  return [...S.sources, ...(S.projectsRoot ? [S.projectsRoot] : [])].filter((s) => lower === s.toLowerCase() || lower.startsWith(s.toLowerCase().replace(/[\\/]$/, '') + '\\') || lower.startsWith(s.toLowerCase() + '/'))
     .sort((a, b) => b.length - a.length)[0] || null;
 }
 
@@ -1971,8 +2563,13 @@ async function applyLocation(loc, restore = false) {
   const prevFolder = S.folder;
   S.cat = loc.cat || 'tudo';
   S.mode = loc.mode || 'browse';
-  S.source = loc.source || null;
-  S.folder = loc.folder || null;
+  const placeless = S.mode === 'home' || S.mode === 'settings';
+  S.source = placeless ? null : loc.source || null;
+  S.folder = placeless ? null : loc.folder || null;
+  S.topic = !S.folder && !placeless && loc.topic && topicById(loc.topic) ? loc.topic : null;
+  S.recent = !S.folder && !S.topic && !placeless && !!loc.recent;
+  if (placeless) S.cat = 'tudo';
+  if (S.mode === 'home' && S.projectsRoot) loadProjects();
   S.month = restore ? loc.month || 'all' : 'all';
   S.size = restore ? loc.size || 'all' : 'all';
   if (restore) {
@@ -1993,6 +2590,10 @@ async function applyLocation(loc, restore = false) {
     } else {
       S.folderItems = res.items;
     }
+  } else if (S.topic) {
+    if (prevFolder) api.unwatchFolder();
+    const res = await api.topicItems(S.topic);
+    S.folderItems = res.ok ? res.items : [];
   } else {
     S.folderItems = [];
     if (prevFolder) api.unwatchFolder();
@@ -2034,15 +2635,17 @@ async function goForward() {
 }
 
 function parentLocation() {
+  if (S.mode === 'home') return null;
   if (S.folder) {
     const root = rootOf(S.folder);
+    if (isProjectsRoot(S.folder)) return { mode: 'home' };
     const parent = dirName(S.folder);
-    if (!root || sameSource(parent, root) || parent.length < root.length) return { folder: null, cat: 'tudo', mode: 'browse', source: root };
-    return { folder: parent, cat: 'tudo', mode: 'browse', source: root };
+    if (root && isProjectsRoot(root) && (sameSource(parent, root) || parent.length <= root.length)) return { ...PLACE, folder: root, source: root };
+    if (!root || sameSource(parent, root) || parent.length < root.length) return { ...PLACE, source: root };
+    return { ...PLACE, folder: parent, source: root };
   }
-  if (S.mode !== 'browse' || S.cat !== 'tudo') return { folder: null, cat: 'tudo', mode: 'browse', source: S.source };
-  if (S.source) return { folder: null, cat: 'tudo', mode: 'browse', source: null };
-  return null;
+  if (S.mode === 'browse' && S.cat !== 'tudo') return { ...snapshot(), cat: 'tudo' };
+  return { mode: 'home' };
 }
 
 function goUp() {
@@ -2051,7 +2654,7 @@ function goUp() {
 }
 
 function enterFolder(path) {
-  navigate({ folder: path, source: rootOf(path), cat: 'tudo', mode: 'browse' });
+  navigate({ ...PLACE, folder: path, source: rootOf(path) });
 }
 
 function renderNav() {
@@ -2059,24 +2662,30 @@ function renderNav() {
   $('#nav-fwd').disabled = !S.fwd.length;
   $('#nav-up').disabled = !parentLocation();
 
-  const crumbs = [`<button class="crumb home" data-crumb='${esc(JSON.stringify({ cat: 'tudo', mode: 'browse', source: null, folder: null }))}' title="Tudo">${icon('tudo')}</button>`];
+  const crumbs = [`<button class="crumb home" data-crumb='${esc(JSON.stringify({ mode: 'home' }))}' title="Início">${icon('home')}</button>`];
   const add = (label, loc) => {
     crumbs.push(`<span class="chev">${icon('chevronRight')}</span>`);
     crumbs.push(`<button class="crumb" data-crumb='${esc(JSON.stringify(loc))}'>${esc(label)}</button>`);
   };
   const root = S.folder ? rootOf(S.folder) : S.source;
-  if (root) add(baseName(root), { cat: 'tudo', mode: 'browse', source: root, folder: null });
-  if (S.folder && root) {
-    const rel = S.folder.slice(root.replace(/[\\/]$/, '').length).split(/[\\/]/).filter(Boolean);
-    let acc = root.replace(/[\\/]$/, '');
-    for (const part of rel) {
-      acc += S.sep + part;
-      add(part, { cat: 'tudo', mode: 'browse', source: root, folder: acc });
+  if (S.mode === 'home') add('Início', { mode: 'home' });
+  else if (S.mode === 'cleanup') add('Limpeza', { ...PLACE, mode: 'cleanup', source: S.source });
+  else if (S.mode === 'settings') add('Configurações', { ...PLACE, mode: 'settings' });
+  else if (S.topic) add(titleText(), { ...PLACE, topic: S.topic });
+  else if (S.recent) add('Recentes', { ...PLACE, recent: true });
+  else if (root) {
+    const proj = isProjectsRoot(root);
+    add(baseName(root), proj ? { ...PLACE, folder: root, source: root } : { ...PLACE, source: root });
+    if (S.folder) {
+      const rel = S.folder.slice(root.replace(/[\\/]$/, '').length).split(/[\\/]/).filter(Boolean);
+      let acc = root.replace(/[\\/]$/, '');
+      for (const part of rel) {
+        acc += S.sep + part;
+        add(part, { ...PLACE, source: root, folder: acc });
+      }
     }
-  } else if (S.mode === 'cleanup') add('Limpeza', { cat: S.cat, mode: 'cleanup', source: S.source, folder: null });
-  else if (S.mode === 'settings') add('Configurações', { cat: S.cat, mode: 'settings', source: S.source, folder: null });
-  else if (S.cat !== 'tudo') add(titleText(), { cat: S.cat, mode: 'browse', source: S.source, folder: null });
-  if (!root && S.cat === 'tudo' && S.mode === 'browse') add('Tudo', { cat: 'tudo', mode: 'browse', source: null, folder: null });
+  } else add('Tudo', { ...PLACE });
+  if (S.mode === 'browse' && S.cat !== 'tudo') add(catLabel(S.cat), snapshot());
   crumbs.push(`<span class="chev">${icon('chevronRight')}</span>`);
   const el = $('#address');
   el.innerHTML = crumbs.join('');
@@ -2096,21 +2705,20 @@ function renderStatus() {
 }
 
 function tabTitle(t) {
-  if (t.folder) return baseName(t.folder);
-  if (t.query) return `Pesquisa: ${t.query}`;
-  if (t.mode === 'cleanup') return 'Limpeza';
-  if (t.mode === 'settings') return 'Configurações';
-  if (t.cat === 'tudo') return t.source ? baseName(t.source) : 'Tudo';
-  if (t.cat === 'recentes') return 'Recentes';
-  return catLabel(t.cat);
+  if (t.query && t.mode === 'browse') return `Pesquisa: ${t.query}`;
+  if (t.mode === 'browse' && t.cat !== 'tudo' && !t.folder && !t.topic && !t.source && !t.recent) return catLabel(t.cat);
+  return placeTitle(t);
 }
 
 function tabIcon(t) {
-  if (t.folder || (t.cat === 'tudo' && t.source)) return { name: 'pastas', color: 'var(--c-pastas)' };
+  if (t.mode === 'home') return { name: 'home', color: 'inherit' };
   if (t.mode === 'cleanup') return { name: 'limpeza', color: 'inherit' };
   if (t.mode === 'settings') return { name: 'settings', color: 'inherit' };
-  if (t.cat === 'tudo' || t.cat === 'recentes') return { name: t.cat, color: 'inherit' };
-  return { name: t.cat, color: `var(--c-${t.cat})` };
+  if (t.folder || t.source) return { name: 'pastas', color: 'var(--c-pastas)' };
+  if (t.topic) return { name: 'tag', color: topicColor(topicById(t.topic)) };
+  if (t.recent) return { name: 'recentes', color: 'inherit' };
+  if (t.cat !== 'tudo') return { name: t.cat, color: `var(--c-${t.cat})` };
+  return { name: 'tudo', color: 'inherit' };
 }
 
 function captureTab() {
@@ -2126,7 +2734,7 @@ function captureTab() {
 }
 
 function blankTab(patch = {}) {
-  return { cat: 'tudo', source: null, mode: 'browse', folder: null, query: '', month: 'all', size: 'all', selected: new Set(), back: [], fwd: [], scroll: 0, ...patch };
+  return { cat: 'tudo', source: null, mode: 'home', folder: null, topic: null, recent: false, query: '', month: 'all', size: 'all', selected: new Set(), back: [], fwd: [], scroll: 0, ...patch };
 }
 
 async function activateTab(index, capture = true) {
@@ -2141,7 +2749,8 @@ async function activateTab(index, capture = true) {
 
 function newTab(patch = {}) {
   captureTab();
-  const t = blankTab(patch);
+  const placeKeys = ['folder', 'source', 'topic', 'recent', 'cat'];
+  const t = blankTab(!patch.mode && placeKeys.some((k) => patch[k]) ? { mode: 'browse', ...patch } : patch);
   if (t.folder && !t.source) t.source = rootOf(t.folder);
   S.tabs.splice(S.activeTab + 1, 0, t);
   activateTab(S.activeTab + 1, false);
@@ -2189,7 +2798,7 @@ function saveTabs() {
     captureTab();
     store.set('tabs', {
       active: S.activeTab,
-      list: S.tabs.map((t) => ({ cat: t.cat, source: t.source, mode: t.mode, folder: t.folder }))
+      list: S.tabs.map((t) => ({ cat: t.cat, source: t.source, mode: t.mode, folder: t.folder, topic: t.topic, recent: t.recent }))
     });
   }, 300);
 }
@@ -2198,10 +2807,12 @@ function restoreTabs() {
   const saved = store.get('tabs', null);
   const list = saved && Array.isArray(saved.list) && saved.list.length ? saved.list : [{}];
   S.tabs = list.slice(0, 20).map((t) => blankTab({
-    cat: S.catById.has(t.cat) || t.cat === 'tudo' || t.cat === 'recentes' ? t.cat : 'tudo',
-    mode: t.mode === 'cleanup' || t.mode === 'settings' ? t.mode : 'browse',
-    source: typeof t.source === 'string' && S.sources.some((s) => sameSource(s, t.source)) ? t.source : null,
-    folder: typeof t.folder === 'string' ? t.folder : null
+    cat: S.catById.has(t.cat) ? t.cat : 'tudo',
+    recent: t.cat === 'recentes' || t.recent === true,
+    mode: ['cleanup', 'settings', 'home', 'browse'].includes(t.mode) ? t.mode : 'home',
+    source: typeof t.source === 'string' && [...S.sources, S.projectsRoot].some((s) => s && sameSource(s, t.source)) ? t.source : null,
+    folder: typeof t.folder === 'string' ? t.folder : null,
+    topic: typeof t.topic === 'string' && topicById(t.topic) ? t.topic : null
   }));
   S.activeTab = Math.max(0, Math.min(S.tabs.length - 1, saved && saved.active || 0));
 }

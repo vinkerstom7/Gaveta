@@ -2,8 +2,9 @@ const { app, BrowserWindow, ipcMain, shell, nativeImage, nativeTheme, protocol, 
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const { spawn } = require('child_process');
 const { GROUPS, CATEGORIES } = require('./categories');
-const { scanFolder, findDuplicates } = require('./scanner');
+const { scanFolder, findDuplicates, statItem, isNoise, mapLimit, extOf } = require('./scanner');
 const legacy = require('./legacy');
 
 const isWin = process.platform === 'win32';
@@ -40,7 +41,7 @@ function loadConfig() {
   let data = {};
   try { data = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch {}
   const sources = Array.isArray(data.sources) ? data.sources.filter(s => typeof s === 'string' && s.length) : [];
-  return { sources: dedupe(sources), installToken: typeof data.installToken === 'string' ? data.installToken : null, glass: cleanGlass(data.glass), theme: ['system', 'light', 'dark'].includes(data.theme) ? data.theme : 'system' };
+  return { sources: dedupe(sources), topics: cleanTopics(data.topics), projectsRoot: typeof data.projectsRoot === 'string' && data.projectsRoot ? data.projectsRoot : null, installToken: typeof data.installToken === 'string' ? data.installToken : null, glass: cleanGlass(data.glass), theme: ['system', 'light', 'dark'].includes(data.theme) ? data.theme : 'system' };
 }
 
 const MATERIALS = { off: 'none', mica: 'mica', tabbed: 'tabbed', acrylic: 'acrylic' };
@@ -82,6 +83,21 @@ function applyWindowMaterial() {
   } catch {}
 }
 
+const TOPIC_COLORS = ['blue', 'purple', 'pink', 'orange', 'green', 'teal', 'yellow', 'red'];
+
+function cleanTopics(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  return list.filter(t => t && typeof t.id === 'string' && typeof t.name === 'string' && t.name.trim() && !seen.has(t.id) && seen.add(t.id))
+    .slice(0, 200)
+    .map(t => ({
+      id: t.id,
+      name: t.name.trim().slice(0, 80),
+      color: TOPIC_COLORS.includes(t.color) ? t.color : 'blue',
+      paths: Array.isArray(t.paths) ? [...new Set(t.paths.filter(p => typeof p === 'string' && path.isAbsolute(p)))].slice(0, 20000) : []
+    }));
+}
+
 function cleanGlass(g) {
   const material = g && MATERIALS[g.material] ? g.material : 'off';
   const level = g && [1, 2, 3].includes(g.level) ? g.level : 2;
@@ -107,10 +123,14 @@ function dedupe(list) {
   return list.filter(p => { const k = norm(p); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
+function allowedRoots() {
+  return config.projectsRoot ? [...config.sources, config.projectsRoot] : config.sources;
+}
+
 function isAllowed(p) {
   if (typeof p !== 'string' || !p) return false;
   const target = norm(p);
-  return config.sources.some(s => {
+  return allowedRoots().some(s => {
     const root = norm(s);
     return target === root || target.startsWith(root + path.sep);
   });
@@ -359,6 +379,8 @@ function state() {
     canUpdate: !DEV,
     glass: config.glass,
     theme: config.theme,
+    topics: topicsState(),
+    projectsRoot: config.projectsRoot,
     freshInstall,
     sep: path.sep
   };
@@ -435,6 +457,313 @@ ipcMain.handle('copyPaths', (_e, paths) => {
   return list.length;
 });
 
+const BAD_CHARS = isWin ? /[<>:"/\\|?*\u0000-\u001f]/ : /[/\u0000]/;
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+function cleanName(n) {
+  if (typeof n !== 'string') return null;
+  let name = n.trim();
+  if (isWin) name = name.replace(/[. ]+$/, '');
+  if (!name || name === '.' || name === '..' || name.length > 255 || BAD_CHARS.test(name)) return null;
+  if (isWin && RESERVED.test(name)) return null;
+  return name;
+}
+
+function isSourceRoot(p) {
+  return config.sources.some(s => norm(s) === norm(p));
+}
+
+function uniquePath(dir, name, isDir) {
+  let dest = path.join(dir, name);
+  if (!fs.existsSync(dest)) return dest;
+  const ext = isDir ? '' : path.extname(name);
+  const base = ext ? name.slice(0, -ext.length) : name;
+  for (let i = 2; i < 10000; i++) {
+    dest = path.join(dir, `${base} (${i})${ext}`);
+    if (!fs.existsSync(dest)) return dest;
+  }
+  return null;
+}
+
+function inside(child, parent) {
+  const c = norm(child), p = norm(parent);
+  return c === p || c.startsWith(p + path.sep);
+}
+
+function powershell(script, env = {}) {
+  return new Promise((resolve) => {
+    let out = '';
+    let ps;
+    try {
+      ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+        { env: { ...process.env, ...env }, windowsHide: true });
+    } catch { resolve(''); return; }
+    const timer = setTimeout(() => { try { ps.kill(); } catch {} }, 8000);
+    ps.stdout.on('data', (d) => { out += d; });
+    ps.on('error', () => { clearTimeout(timer); resolve(''); });
+    ps.on('close', () => { clearTimeout(timer); resolve(out); });
+  });
+}
+
+ipcMain.handle('fs:rename', async (_e, p, newName) => {
+  if (!isAllowed(p) || isSourceRoot(p)) return { error: 'denied' };
+  const name = cleanName(newName);
+  if (!name) return { error: 'name' };
+  const dest = path.join(path.dirname(p), name);
+  if (dest === p) return { path: p };
+  if (norm(dest) !== norm(p) && fs.existsSync(dest)) return { error: 'exists' };
+  try { await fs.promises.rename(p, dest); }
+  catch (err) { return { error: ['EBUSY', 'EPERM', 'EACCES'].includes(err.code) ? 'busy' : 'fail' }; }
+  retargetTopics(p, dest);
+  scheduleChanged();
+  return { path: dest };
+});
+
+ipcMain.handle('fs:mkdir', async (_e, dir) => {
+  if (!isAllowed(dir)) return { error: 'denied' };
+  const dest = uniquePath(dir, 'Nova pasta', true);
+  if (!dest) return { error: 'fail' };
+  try { await fs.promises.mkdir(dest); } catch { return { error: 'fail' }; }
+  scheduleChanged();
+  return { path: dest };
+});
+
+ipcMain.handle('fs:paste', async (_e, paths, dir, move) => {
+  if (!isAllowed(dir)) return { error: 'denied', done: [], failed: 0 };
+  const list = (Array.isArray(paths) ? paths : []).filter(p => typeof p === 'string' && path.isAbsolute(p)).slice(0, 5000);
+  const done = [];
+  let failed = 0;
+  for (const src of list) {
+    try {
+      const st = await fs.promises.stat(src);
+      if (st.isDirectory() && inside(dir, src)) { failed++; continue; }
+      const doMove = move && isAllowed(src) && !isSourceRoot(src);
+      if (doMove && norm(path.dirname(src)) === norm(dir)) { done.push(src); continue; }
+      const dest = uniquePath(dir, path.basename(src), st.isDirectory());
+      if (!dest) { failed++; continue; }
+      if (doMove) {
+        try { await fs.promises.rename(src, dest); }
+        catch (err) {
+          if (err.code !== 'EXDEV') throw err;
+          await fs.promises.cp(src, dest, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true });
+          await fs.promises.rm(src, { recursive: true, force: true });
+        }
+        retargetTopics(src, dest);
+      } else {
+        await fs.promises.cp(src, dest, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true });
+      }
+      done.push(dest);
+    } catch { failed++; }
+  }
+  scheduleChanged();
+  return { done, failed };
+});
+
+ipcMain.handle('fs:clipSet', (_e, paths) => {
+  const list = allowedList(paths);
+  if (!isWin || !list.length) return;
+  powershell('$p = $env:GAVETA_PATHS | ConvertFrom-Json; Set-Clipboard -LiteralPath $p', { GAVETA_PATHS: JSON.stringify(list) });
+});
+
+ipcMain.handle('fs:clipGet', async () => {
+  if (!isWin) return [];
+  try { if (!clipboard.readBuffer('FileNameW').length) return []; } catch { return []; }
+  const out = await powershell('[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }');
+  return out.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+});
+
+ipcMain.handle('fs:openWith', (_e, p) => {
+  if (!isWin || !isAllowed(p)) return;
+  try { spawn('rundll32.exe', ['shell32.dll,OpenAs_RunDLL', p], { detached: true, stdio: 'ignore' }).unref(); } catch {}
+});
+
+ipcMain.handle('fs:props', async (_e, paths) => {
+  const list = allowedList(paths).slice(0, 500);
+  const out = { items: [], size: 0, files: 0, dirs: 0, partial: false };
+  let budget = 20000;
+  const walk = async (dir) => {
+    let entries;
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (--budget < 0) { out.partial = true; return; }
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) { out.dirs++; await walk(full); }
+      else if (e.isFile()) { out.files++; try { out.size += (await fs.promises.stat(full)).size; } catch {} }
+    }
+  };
+  for (const p of list) {
+    try {
+      const st = await fs.promises.stat(p);
+      out.items.push({ path: p, dir: st.isDirectory(), size: st.size, created: st.birthtimeMs, modified: st.mtimeMs });
+      if (st.isDirectory()) await walk(p);
+      else { out.files++; out.size += st.size; }
+    } catch {}
+  }
+  return out;
+});
+
+function topicsState() {
+  return config.topics.map(t => ({ id: t.id, name: t.name, color: t.color, count: t.paths.length }));
+}
+
+function retargetTopics(from, to) {
+  const f = norm(from);
+  let changed = false;
+  for (const t of config.topics) {
+    t.paths = t.paths.map(p => {
+      const n = norm(p);
+      if (n === f) { changed = true; return to; }
+      if (n.startsWith(f + path.sep)) { changed = true; return to + p.slice(from.length); }
+      return p;
+    });
+  }
+  if (changed) saveConfig();
+}
+
+const topicById = (id) => config.topics.find(t => t.id === id);
+
+ipcMain.handle('topics:create', (_e, name, paths) => {
+  const clean = typeof name === 'string' ? name.trim().slice(0, 80) : '';
+  if (!clean) return { error: 'name', topics: topicsState() };
+  const used = new Set(config.topics.map(t => t.color));
+  const color = TOPIC_COLORS.find(c => !used.has(c)) || TOPIC_COLORS[config.topics.length % TOPIC_COLORS.length];
+  const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: clean, color, paths: allowedList(paths) };
+  config.topics.push(t);
+  saveConfig();
+  return { id: t.id, topics: topicsState() };
+});
+
+ipcMain.handle('topics:update', (_e, id, patch) => {
+  const t = topicById(id);
+  if (t && patch) {
+    if (typeof patch.name === 'string' && patch.name.trim()) t.name = patch.name.trim().slice(0, 80);
+    if (TOPIC_COLORS.includes(patch.color)) t.color = patch.color;
+    saveConfig();
+  }
+  return topicsState();
+});
+
+ipcMain.handle('topics:delete', (_e, id) => {
+  config.topics = config.topics.filter(t => t.id !== id);
+  saveConfig();
+  return topicsState();
+});
+
+ipcMain.handle('topics:add', (_e, id, paths) => {
+  const t = topicById(id);
+  if (!t) return { added: 0, topics: topicsState() };
+  const have = new Set(t.paths.map(norm));
+  const add = allowedList(paths).filter(p => !have.has(norm(p)));
+  t.paths.push(...add);
+  saveConfig();
+  return { added: add.length, topics: topicsState() };
+});
+
+ipcMain.handle('topics:remove', (_e, id, paths) => {
+  const t = topicById(id);
+  if (t) {
+    const drop = new Set((Array.isArray(paths) ? paths : []).map(norm));
+    t.paths = t.paths.filter(p => !drop.has(norm(p)));
+    saveConfig();
+  }
+  return topicsState();
+});
+
+ipcMain.handle('topics:items', async (_e, id) => {
+  const t = topicById(id);
+  if (!t) return { ok: false, items: [] };
+  const list = t.paths.filter(isAllowed);
+  const items = (await mapLimit(list, 32, (p) => statItem(p, path.dirname(p)))).filter(Boolean);
+  for (const it of items) lastItems.set(it.path, it);
+  return { ok: true, items };
+});
+
+const ICON_NAMES = ['pack_icon.png', 'icon.png', 'logo.png', 'icon.jpg', 'logo.jpg', 'app.png', 'favicon.png'];
+const IMG_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
+
+async function readDirSafe(dir) {
+  try { return await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return []; }
+}
+
+async function projectInfo(full) {
+  const inner = await readDirSafe(full);
+  const visible = inner.filter(e => !isNoise(e.name));
+  let modified = 0;
+  try { modified = (await fs.promises.stat(full)).mtimeMs; } catch {}
+  await mapLimit(visible.slice(0, 200), 16, async (e) => {
+    try { modified = Math.max(modified, (await fs.promises.stat(path.join(full, e.name))).mtimeMs); } catch {}
+  });
+
+  let iconPath = null;
+  const findIn = (entries, dir) => {
+    for (const n of ICON_NAMES) {
+      const hit = entries.find(e => e.isFile() && e.name.toLowerCase() === n);
+      if (hit) return path.join(dir, hit.name);
+    }
+    return null;
+  };
+  iconPath = findIn(inner, full);
+  if (!iconPath) {
+    for (const d of visible.filter(e => e.isDirectory()).slice(0, 24)) {
+      const sub = path.join(full, d.name);
+      iconPath = findIn(await readDirSafe(sub), sub);
+      if (iconPath) break;
+    }
+  }
+  if (!iconPath) {
+    const img = visible.find(e => e.isFile() && IMG_EXT.has(extOf(e.name)));
+    if (img) iconPath = path.join(full, img.name);
+  }
+
+  let desc = '';
+  const readme = inner.find(e => e.isFile() && /^readme(\.md|\.txt)?$/i.test(e.name));
+  if (readme) {
+    try {
+      const fh = await fs.promises.open(path.join(full, readme.name), 'r');
+      const buf = Buffer.alloc(8192);
+      const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+      await fh.close();
+      const line = buf.toString('utf8', 0, bytesRead).split(/\r?\n/).map(l => l.trim())
+        .find(l => l && !/^(#|!\[|\[!|<|---|===|```|\|)/.test(l));
+      if (line) desc = line.replace(/\*\*|__|`|\[([^\]]*)\]\([^)]*\)/g, '$1').slice(0, 160);
+    } catch {}
+  }
+
+  return {
+    path: full,
+    name: path.basename(full),
+    count: visible.length,
+    modified,
+    git: inner.some(e => e.name === '.git'),
+    icon: iconPath,
+    desc
+  };
+}
+
+ipcMain.handle('projects:list', async () => {
+  const root = config.projectsRoot;
+  if (!root) return { root: null, ok: true, items: [] };
+  let entries;
+  try { entries = await fs.promises.readdir(root, { withFileTypes: true }); }
+  catch { return { root, ok: false, items: [] }; }
+  const dirs = entries.filter(e => e.isDirectory() && !isNoise(e.name)).slice(0, 120);
+  const items = await mapLimit(dirs, 6, (e) => projectInfo(path.join(root, e.name)));
+  items.sort((a, b) => b.modified - a.modified);
+  return { root, ok: true, items };
+});
+
+ipcMain.handle('projects:setRoot', async (_e, clear) => {
+  if (clear) { config.projectsRoot = null; saveConfig(); return state(); }
+  const res = await dialog.showOpenDialog(win, {
+    title: 'Pasta dos seus projetos',
+    buttonLabel: 'Usar esta pasta',
+    defaultPath: config.projectsRoot || app.getPath('documents'),
+    properties: ['openDirectory']
+  });
+  if (!res.canceled && res.filePaths[0]) { config.projectsRoot = res.filePaths[0]; saveConfig(); }
+  return state();
+});
+
 ipcMain.handle('sources:add', async () => {
   const res = await dialog.showOpenDialog(win, {
     title: 'Adicionar pasta',
@@ -456,7 +785,7 @@ ipcMain.handle('sources:downloads', () => {
 });
 
 ipcMain.handle('app:reset', () => {
-  config = { sources: [], installToken: config.installToken, glass: cleanGlass(null), theme: 'system' };
+  config = { sources: [], topics: [], projectsRoot: null, installToken: config.installToken, glass: cleanGlass(null), theme: 'system' };
   nativeTheme.themeSource = 'system';
   saveConfig();
   rewatch();

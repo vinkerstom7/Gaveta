@@ -40,29 +40,29 @@ async function scanFolder(root) {
   }
 
   const candidates = entries.filter(e => !isNoise(e.name) && (e.isFile() || e.isDirectory() || e.isSymbolicLink()));
-  const items = await mapLimit(candidates, 32, async (e) => {
-    const full = path.join(root, e.name);
-    let st;
-    try { st = await fs.promises.stat(full); } catch { return null; }
-    const isDir = st.isDirectory();
-    if (!isDir && !st.isFile()) return null;
-    const ext = isDir ? '' : extOf(e.name);
-    const birth = st.birthtimeMs || 0;
-    return {
-      path: full,
-      name: e.name,
-      ext,
-      dir: isDir,
-      cat: classify(ext, isDir),
-      preview: isDir ? null : previewKind(ext),
-      size: isDir ? 0 : st.size,
-      date: Math.max(birth, st.mtimeMs),
-      modified: st.mtimeMs,
-      source: root
-    };
-  });
-
+  const items = await mapLimit(candidates, 32, (e) => statItem(path.join(root, e.name), root));
   return { root, ok: true, items: items.filter(Boolean) };
+}
+
+async function statItem(full, source) {
+  let st;
+  try { st = await fs.promises.stat(full); } catch { return null; }
+  const isDir = st.isDirectory();
+  if (!isDir && !st.isFile()) return null;
+  const name = path.basename(full);
+  const ext = isDir ? '' : extOf(name);
+  return {
+    path: full,
+    name,
+    ext,
+    dir: isDir,
+    cat: classify(ext, isDir),
+    preview: isDir ? null : previewKind(ext),
+    size: isDir ? 0 : st.size,
+    date: Math.max(st.birthtimeMs || 0, st.mtimeMs),
+    modified: st.mtimeMs,
+    source
+  };
 }
 
 function hashFile(file) {
@@ -131,4 +131,4 @@ async function findDuplicates(files, onProgress) {
   return groups;
 }
 
-module.exports = { scanFolder, findDuplicates, isNoise };
+module.exports = { scanFolder, findDuplicates, statItem, isNoise, mapLimit, extOf };

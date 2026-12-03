@@ -1,7 +1,7 @@
 {
   "name": "gaveta",
   "productName": "Gaveta",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Seus downloads organizados, sem mover nada.",
   "main": "src/main/main.js",
   "author": {
