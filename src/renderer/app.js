@@ -56,7 +56,7 @@ const S = {
   topic: null,
   recent: false,
   topics: [],
-  projectsRoot: null,
+  projectPaths: [],
   projects: null,
   collapsed: store.get('collapsed', {}) || {},
   query: '',
@@ -140,7 +140,11 @@ const TOPIC_HEX = { blue: '#4c8dff', purple: '#a78bfa', pink: '#f472b6', orange:
 const TOPIC_COLOR_NAMES = { blue: 'Azul', purple: 'Roxo', pink: 'Rosa', orange: 'Laranja', green: 'Verde', teal: 'Turquesa', yellow: 'Amarelo', red: 'Vermelho' };
 function topicById(id) { return S.topics.find((t) => t.id === id) || null; }
 function topicColor(t) { return TOPIC_HEX[t && t.color] || TOPIC_HEX.blue; }
-function isProjectsRoot(p) { return !!(S.projectsRoot && p && sameSource(p, S.projectsRoot)); }
+function drawerIcon(cls) {
+  return `<span class="drawer ${cls}" aria-hidden="true"><svg viewBox="0 0 32 32"><defs><linearGradient id="gv-ff" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd970"/><stop offset="1" stop-color="#f4b91f"/></linearGradient></defs><path d="M3 8.2C3 6.99 3.99 6 5.2 6h6.13c.58 0 1.14.23 1.55.64L14.6 8.4h12.2c1.21 0 2.2.99 2.2 2.2v13.2c0 1.21-.99 2.2-2.2 2.2H5.2C3.99 26 3 25.01 3 23.8Z" fill="#dc9a0c"/><path d="M3 12.6c0-1.21.99-2.2 2.2-2.2h21.6c1.21 0 2.2.99 2.2 2.2v11.2c0 1.21-.99 2.2-2.2 2.2H5.2C3.99 26 3 25.01 3 23.8Z" fill="url(#gv-ff)"/><path d="M5.2 10.4h21.6c1.21 0 2.2.99 2.2 2.2v.6c0-1.21-.99-2.2-2.2-2.2H5.2C3.99 11 3 11.99 3 13.2v-.6c0-1.21.99-2.2 2.2-2.2Z" fill="#fff" opacity=".45"/></svg></span>`;
+}
+
+function isProjectsRoot(p) { return !!p && S.projectPaths.some((x) => sameSource(x, p)); }
 
 function matchCat(item, cat) {
   if (cat === 'tudo') return true;
@@ -319,18 +323,15 @@ function renderSidebar() {
   }).join('') || `<button class="nav-item hint" data-add><span class="glyph">${icon('plus')}</span><span class="label">Adicionar pasta</span></button>`;
   html += sidebarSection('pastas', 'Pastas', 'data-add', 'Adicionar pasta', sources);
 
-  if (S.projectsRoot) {
-    const list = (S.projects && S.projects.items) || [];
-    const body = list.map((p) => {
-      const active = S.folder && (sameSource(S.folder, p.path) || S.folder.toLowerCase().startsWith(p.path.toLowerCase() + S.sep));
-      return `
-        <button class="nav-item ${active ? 'active' : ''}" data-project="${esc(p.path)}" title="${esc(p.name)}">
-          <span class="glyph">${p.icon ? `<img class="nav-img" src="${fileUrl(p.icon)}" alt="" draggable="false">` : icon('project')}</span>
-          <span class="label">${esc(p.name)}</span>
-        </button>`;
-    }).join('') || `<div class="nav-empty">${S.projects ? 'Nenhum projeto nessa pasta' : 'Carregando…'}</div>`;
-    html += sidebarSection('projetos', 'Projetos', 'data-projects-root', 'Trocar a pasta dos projetos', body);
-  }
+  const projects = S.projectPaths.map((p) => {
+    const active = S.folder && (sameSource(S.folder, p) || S.folder.toLowerCase().startsWith(p.toLowerCase() + S.sep));
+    return `
+      <button class="nav-item ${active ? 'active' : ''}" data-project="${esc(p)}" title="${esc(p)}">
+        <span class="glyph">${drawerIcon('sm')}</span>
+        <span class="label">${esc(baseName(p))}</span>
+      </button>`;
+  }).join('') || `<button class="nav-item hint" data-add-project><span class="glyph">${icon('plus')}</span><span class="label">Adicionar projeto</span></button>`;
+  html += sidebarSection('projetos', 'Projetos', 'data-add-project', 'Adicionar projeto', projects);
 
   const topics = S.topics.map((t) => `
     <button class="nav-item ${S.topic === t.id ? 'active' : ''}" data-topic="${esc(t.id)}" title="${esc(t.name)}">
@@ -1619,7 +1620,7 @@ function bindEvents() {
     if (e.target.closest('[data-add-downloads]')) { addDownloads(); return; }
     if (e.target.closest('[data-add]')) { addSources(); return; }
     if (e.target.closest('[data-new-topic]')) { createTopic(); return; }
-    if (e.target.closest('[data-projects-root]')) { chooseProjectsRoot(); return; }
+    if (e.target.closest('[data-add-project]')) { addProject(); return; }
     if (e.target.closest('[data-home]')) { navigate({ ...PLACE, mode: 'home' }); return; }
     const placeBtn = e.target.closest('[data-place]');
     if (placeBtn) { navigate({ ...PLACE, recent: placeBtn.dataset.place === 'recent' }); return; }
@@ -1670,6 +1671,7 @@ function bindEvents() {
       const p = el.dataset.source || el.dataset.project;
       items.push({ label: IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos', icon: 'reveal', run: () => api.openFolder(p) });
       if (el.dataset.source) items.push({ sep: true }, { label: 'Tirar da Gaveta', icon: 'close', danger: true, run: () => removeSource(p) });
+      else items.push({ sep: true }, { label: 'Tirar dos projetos', icon: 'close', danger: true, run: () => removeProject(p) });
     }
     openFlyout(items, { x: e.clientX, y: e.clientY });
   });
@@ -1959,19 +1961,25 @@ function topicPicker(x, y, items) {
   ], { x, y });
 }
 
-async function chooseProjectsRoot() {
-  const st = await api.setProjectsRoot();
-  if (st.projectsRoot !== S.projectsRoot) {
-    S.projectsRoot = st.projectsRoot;
+async function addProject() {
+  const st = await api.addProject();
+  if (st.projects.length !== S.projectPaths.length) {
+    S.projectPaths = st.projects;
     S.collapsed = { ...S.collapsed, projetos: false };
     store.set('collapsed', S.collapsed);
-    await loadProjects();
   }
+  await loadProjects();
+}
+
+async function removeProject(p) {
+  const st = await api.removeProject(p);
+  S.projectPaths = st.projects;
+  if (S.folder && (sameSource(S.folder, p) || S.folder.toLowerCase().startsWith(p.toLowerCase() + S.sep))) await navigate({ mode: 'home' });
+  await loadProjects();
 }
 
 async function loadProjects() {
-  if (!S.projectsRoot) { S.projects = null; renderSidebar(); if (S.mode === 'home') renderHome(); return; }
-  S.projects = await api.projects();
+  S.projects = S.projectPaths.length ? await api.projects() : [];
   renderSidebar();
   if (S.mode === 'home') renderHome();
 }
@@ -2271,53 +2279,29 @@ function relTime(ms) {
   return shortDate(ms, new Date(ms).getFullYear() !== new Date().getFullYear());
 }
 
-function initials(name) {
-  const parts = name.replace(/[-_.]+/g, ' ').trim().split(/\s+/).filter(Boolean);
-  return ((parts[0] || '?')[0] + (parts[1] ? parts[1][0] : (parts[0] || '').slice(1, 2))).toUpperCase();
-}
-
 function renderHome() {
   const view = $('#view');
-  const proj = S.projects;
-  let projects;
-  if (!S.projectsRoot) {
-    projects = `
+  const list = S.projects || [];
+  const projects = !S.projectPaths.length ? `
       <div class="home-empty">
-        <span class="he-ico">${icon('project')}</span>
-        <div><strong>Destaque seus projetos</strong><span>Escolha a pasta onde ficam seus projetos (por exemplo Documentos\GitHub). Cada pasta dentro dela vira um card aqui.</span></div>
-        <button class="btn accent" data-projects-root>Escolher pasta</button>
-      </div>`;
-  } else if (!proj) {
-    projects = `<div class="home-loading">Procurando projetos…</div>`;
-  } else if (!proj.ok) {
-    projects = `<div class="home-empty"><span class="he-ico">${icon('warning')}</span><div><strong>Pasta não encontrada</strong><span>${esc(S.projectsRoot)}</span></div><button class="btn" data-projects-root>Escolher outra</button></div>`;
-  } else if (!proj.items.length) {
-    projects = `<div class="home-empty"><span class="he-ico">${icon('project')}</span><div><strong>Nenhum projeto ainda</strong><span>Não há pastas dentro de ${esc(baseName(S.projectsRoot))}.</span></div><button class="btn" data-projects-root>Trocar pasta</button></div>`;
-  } else {
-    projects = `<div class="proj-grid">${proj.items.map((p) => `
-      <button class="proj-card" data-open-project="${esc(p.path)}" title="${esc(p.path)}">
-        <div class="pc-top">
-          <span class="pc-ico">${p.icon ? `<img src="${fileUrl(p.icon)}" alt="" draggable="false" decoding="async" class="${/pack_icon/i.test(p.icon) ? 'pixel' : ''}">` : `<span class="pc-ini">${esc(initials(p.name))}</span>`}</span>
-          ${p.git ? '<span class="pc-badge">Git</span>' : ''}
-        </div>
-        <div class="pc-name">${esc(p.name)}</div>
-        <div class="pc-desc">${p.desc ? esc(p.desc) : '<span class="muted">Sem descrição</span>'}</div>
-        <div class="pc-meta">${plural(p.count, 'item', 'itens')} · ${esc(relTime(p.modified))}</div>
+        ${drawerIcon('lg')}
+        <div><strong>Seus projetos ficam aqui</strong><span>Adicione as pastas que você mais usa, de qualquer lugar do PC.</span></div>
+        <button class="btn accent" data-add-project>Adicionar projeto</button>
+      </div>`
+    : `<div class="pj-list">${(list.length ? list : S.projectPaths.map((p) => ({ path: p, name: baseName(p), ok: true }))).map((p) => `
+      <button class="pj" data-open-project="${esc(p.path)}" title="${esc(p.path)}">
+        ${p.ok === false ? `<span class="pj-ico warn">${icon('warning')}</span>` : drawerIcon('lg')}
+        <span class="pj-text"><span class="pj-name">${esc(p.name)}</span><span class="pj-path">${esc(dirName(p.path))}</span></span>
+        <span class="pj-meta">${p.ok === false ? 'Pasta não encontrada' : p.count != null ? `${plural(p.count, 'item', 'itens')} · ${esc(relTime(p.modified))}` : ''}</span>
       </button>`).join('')}</div>`;
-  }
 
   const shortcuts = [
-    ...S.sources.map((src) => `
-      <button class="sc" data-home-source="${esc(src)}" title="${esc(src)}">
-        <span class="sc-ico folder">${icon('pastas')}</span><span class="sc-name">${esc(baseName(src))}</span>
-        <span class="sc-n">${(() => { const i = S.sourceInfo.get(src.toLowerCase()); return i && i.ok ? plural(i.count, 'item', 'itens') : ''; })()}</span>
-      </button>`),
     ...S.topics.map((t) => `
       <button class="sc" data-home-topic="${esc(t.id)}" title="${esc(t.name)}">
         <span class="sc-ico" style="color:${topicColor(t)};background:color-mix(in srgb, ${topicColor(t)} 16%, transparent)">${icon('tag')}</span><span class="sc-name">${esc(t.name)}</span>
         <span class="sc-n">${plural(t.count, 'item', 'itens')}</span>
       </button>`),
-    `<button class="sc add" data-new-topic><span class="sc-ico">${icon('plus')}</span><span class="sc-name">Novo tópico</span><span class="sc-n">Junte arquivos</span></button>`
+    `<button class="sc add" data-new-topic><span class="sc-ico">${icon('plus')}</span><span class="sc-name">Novo tópico</span><span class="sc-n">${S.topics.length ? 'Junte arquivos' : 'Ex: Referências'}</span></button>`
   ].join('');
 
   const recent = S.items.filter((i) => !i.dir).sort((a, b) => b.date - a.date).slice(0, 8);
@@ -2331,11 +2315,11 @@ function renderHome() {
     <div class="home">
       <div class="home-main">
         <section class="home-sec">
-          <div class="hs-head"><h2>Projetos</h2>${S.projectsRoot ? `<span class="hs-sub">${esc(baseName(S.projectsRoot))}</span><span class="spacer"></span><button class="btn subtle" data-projects-root>Trocar pasta</button>` : ''}</div>
+          <div class="hs-head"><h2>Projetos</h2><span class="spacer"></span>${S.projectPaths.length ? `<button class="btn subtle" data-add-project>${icon('plus')}Adicionar</button>` : ''}</div>
           ${projects}
         </section>
         <section class="home-sec">
-          <div class="hs-head"><h2>Atalhos</h2></div>
+          <div class="hs-head"><h2>Tópicos</h2></div>
           <div class="sc-grid">${shortcuts}</div>
         </section>
       </div>
@@ -2344,7 +2328,7 @@ function renderHome() {
         <div class="rc-list">${recentHtml}</div>
       </aside>
     </div>`;
-  for (const img of view.querySelectorAll('.rc-thumb img, .pc-ico img')) {
+  for (const img of view.querySelectorAll('.rc-thumb img')) {
     img.addEventListener('load', () => img.parentElement.classList.add('loaded'), { once: true });
     img.addEventListener('error', () => img.remove(), { once: true });
   }
@@ -2354,7 +2338,7 @@ function bindHome() {
   const view = $('#view');
   view.addEventListener('click', (e) => {
     if (S.mode !== 'home') return;
-    const t = e.target.closest('[data-open-project], [data-home-source], [data-home-topic], [data-home-recent], [data-home-allrecent], [data-projects-root], [data-new-topic]');
+    const t = e.target.closest('[data-open-project], [data-home-source], [data-home-topic], [data-home-recent], [data-home-allrecent], [data-add-project], [data-new-topic]');
     if (!t) return;
     if (t.dataset.openProject) enterFolder(t.dataset.openProject);
     else if (t.dataset.homeSource) navigate({ ...PLACE, source: t.dataset.homeSource });
@@ -2363,19 +2347,28 @@ function bindHome() {
       const it = S.byPath.get(t.dataset.homeRecent);
       if (it) openItems([it]);
     } else if (t.dataset.homeAllrecent != null) navigate({ ...PLACE, recent: true });
-    else if (t.dataset.projectsRoot != null) chooseProjectsRoot();
+    else if (t.dataset.addProject != null) addProject();
     else if (t.dataset.newTopic != null) createTopic();
   });
   view.addEventListener('contextmenu', (e) => {
     if (S.mode !== 'home') return;
-    const t = e.target.closest('[data-open-project], [data-home-source], [data-home-recent]');
+    const t = e.target.closest('[data-open-project], [data-home-recent], [data-home-topic]');
     if (!t) return;
     e.preventDefault();
-    const p = t.dataset.openProject || t.dataset.homeSource || t.dataset.homeRecent;
-    const loc = t.dataset.homeSource ? { ...PLACE, source: p } : { ...PLACE, folder: p, source: rootOf(p) };
-    openFlyout([
-      ...(t.dataset.homeRecent ? [] : [{ label: 'Abrir em nova aba', icon: 'plus', run: () => newTab(loc) }]),
-      { label: t.dataset.homeRecent ? REVEAL_LABEL : IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos', icon: 'reveal', run: () => (t.dataset.homeRecent ? api.reveal(p) : api.openFolder(p)) }
+    if (t.dataset.homeTopic) {
+      const sideEl = document.querySelector(`#sidebar [data-topic="${CSS.escape(t.dataset.homeTopic)}"]`);
+      if (sideEl) sideEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: e.clientX, clientY: e.clientY }));
+      return;
+    }
+    const p = t.dataset.openProject || t.dataset.homeRecent;
+    const loc = { ...PLACE, folder: p, source: rootOf(p) };
+    openFlyout(t.dataset.homeRecent ? [
+      { label: REVEAL_LABEL, icon: 'reveal', run: () => api.reveal(p) }
+    ] : [
+      { label: 'Abrir em nova aba', icon: 'plus', run: () => newTab(loc) },
+      { label: IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos', icon: 'reveal', run: () => api.openFolder(p) },
+      { sep: true },
+      { label: 'Tirar dos projetos', icon: 'close', danger: true, run: () => removeProject(p) }
     ], { x: e.clientX, y: e.clientY });
   });
 }
@@ -2494,7 +2487,7 @@ async function init() {
   S.glassSupported = !!st.mica;
   S.theme = st.theme || 'system';
   S.topics = st.topics || [];
-  S.projectsRoot = st.projectsRoot || null;
+  S.projectPaths = st.projects || [];
   S.tile = ICON_LEVELS.some((l) => l.tile === store.get('tile', 100)) ? store.get('tile', 100) : 100;
   applyTile();
   S.version = st.version;
@@ -2521,7 +2514,7 @@ async function init() {
   bindEvents();
   bindHome();
   renderAll();
-  if (S.projectsRoot && S.mode !== 'home') loadProjects();
+  if (S.projectPaths.length && S.mode !== 'home') loadProjects();
   api.onChanged(queueRefresh);
   api.onTheme((t) => applyAccent(t.accent));
   api.onDuplicatesProgress(({ done, total }) => {
@@ -2555,7 +2548,7 @@ const PLACE = { cat: 'tudo', mode: 'browse', source: null, folder: null, topic: 
 
 function rootOf(p) {
   const lower = p.toLowerCase();
-  return [...S.sources, ...(S.projectsRoot ? [S.projectsRoot] : [])].filter((s) => lower === s.toLowerCase() || lower.startsWith(s.toLowerCase().replace(/[\\/]$/, '') + '\\') || lower.startsWith(s.toLowerCase() + '/'))
+  return [...S.sources, ...S.projectPaths].filter((s) => lower === s.toLowerCase() || lower.startsWith(s.toLowerCase().replace(/[\\/]$/, '') + '\\') || lower.startsWith(s.toLowerCase() + '/'))
     .sort((a, b) => b.length - a.length)[0] || null;
 }
 
@@ -2569,7 +2562,7 @@ async function applyLocation(loc, restore = false) {
   S.topic = !S.folder && !placeless && loc.topic && topicById(loc.topic) ? loc.topic : null;
   S.recent = !S.folder && !S.topic && !placeless && !!loc.recent;
   if (placeless) S.cat = 'tudo';
-  if (S.mode === 'home' && S.projectsRoot) loadProjects();
+  if (S.mode === 'home') loadProjects();
   S.month = restore ? loc.month || 'all' : 'all';
   S.size = restore ? loc.size || 'all' : 'all';
   if (restore) {
@@ -2794,27 +2787,13 @@ function renderTabs() {
 let saveTimer = null;
 function saveTabs() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    captureTab();
-    store.set('tabs', {
-      active: S.activeTab,
-      list: S.tabs.map((t) => ({ cat: t.cat, source: t.source, mode: t.mode, folder: t.folder, topic: t.topic, recent: t.recent }))
-    });
-  }, 300);
+  saveTimer = setTimeout(captureTab, 300);
 }
 
 function restoreTabs() {
-  const saved = store.get('tabs', null);
-  const list = saved && Array.isArray(saved.list) && saved.list.length ? saved.list : [{}];
-  S.tabs = list.slice(0, 20).map((t) => blankTab({
-    cat: S.catById.has(t.cat) ? t.cat : 'tudo',
-    recent: t.cat === 'recentes' || t.recent === true,
-    mode: ['cleanup', 'settings', 'home', 'browse'].includes(t.mode) ? t.mode : 'home',
-    source: typeof t.source === 'string' && [...S.sources, S.projectsRoot].some((s) => s && sameSource(s, t.source)) ? t.source : null,
-    folder: typeof t.folder === 'string' ? t.folder : null,
-    topic: typeof t.topic === 'string' && topicById(t.topic) ? t.topic : null
-  }));
-  S.activeTab = Math.max(0, Math.min(S.tabs.length - 1, saved && saved.active || 0));
+  store.set('tabs', null);
+  S.tabs = [blankTab()];
+  S.activeTab = 0;
 }
 
 function bindChrome() {

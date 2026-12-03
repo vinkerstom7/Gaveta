@@ -41,7 +41,7 @@ function loadConfig() {
   let data = {};
   try { data = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch {}
   const sources = Array.isArray(data.sources) ? data.sources.filter(s => typeof s === 'string' && s.length) : [];
-  return { sources: dedupe(sources), topics: cleanTopics(data.topics), projectsRoot: typeof data.projectsRoot === 'string' && data.projectsRoot ? data.projectsRoot : null, installToken: typeof data.installToken === 'string' ? data.installToken : null, glass: cleanGlass(data.glass), theme: ['system', 'light', 'dark'].includes(data.theme) ? data.theme : 'system' };
+  return { sources: dedupe(sources), topics: cleanTopics(data.topics), projects: loadProjects(data), installToken: typeof data.installToken === 'string' ? data.installToken : null, glass: cleanGlass(data.glass), theme: ['system', 'light', 'dark'].includes(data.theme) ? data.theme : 'system' };
 }
 
 const MATERIALS = { off: 'none', mica: 'mica', tabbed: 'tabbed', acrylic: 'acrylic' };
@@ -81,6 +81,16 @@ function applyWindowMaterial() {
     }
     win.setTitleBarOverlay(overlayFor(c));
   } catch {}
+}
+
+function loadProjects(data) {
+  if (Array.isArray(data.projects)) return dedupe(data.projects.filter(p => typeof p === 'string' && path.isAbsolute(p)));
+  if (typeof data.projectsRoot !== 'string' || !data.projectsRoot) return [];
+  try {
+    return fs.readdirSync(data.projectsRoot, { withFileTypes: true })
+      .filter(e => e.isDirectory() && !e.name.startsWith('.'))
+      .map(e => path.join(data.projectsRoot, e.name));
+  } catch { return []; }
 }
 
 const TOPIC_COLORS = ['blue', 'purple', 'pink', 'orange', 'green', 'teal', 'yellow', 'red'];
@@ -124,7 +134,7 @@ function dedupe(list) {
 }
 
 function allowedRoots() {
-  return config.projectsRoot ? [...config.sources, config.projectsRoot] : config.sources;
+  return [...config.sources, ...config.projects];
 }
 
 function isAllowed(p) {
@@ -380,7 +390,7 @@ function state() {
     glass: config.glass,
     theme: config.theme,
     topics: topicsState(),
-    projectsRoot: config.projectsRoot,
+    projects: config.projects,
     freshInstall,
     sep: path.sep
   };
@@ -678,89 +688,40 @@ ipcMain.handle('topics:items', async (_e, id) => {
   return { ok: true, items };
 });
 
-const ICON_NAMES = ['pack_icon.png', 'icon.png', 'logo.png', 'icon.jpg', 'logo.jpg', 'app.png', 'favicon.png'];
-const IMG_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
-
-async function readDirSafe(dir) {
-  try { return await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return []; }
-}
-
 async function projectInfo(full) {
-  const inner = await readDirSafe(full);
-  const visible = inner.filter(e => !isNoise(e.name));
+  let entries;
+  try { entries = await fs.promises.readdir(full, { withFileTypes: true }); }
+  catch { return { path: full, name: path.basename(full), ok: false, count: 0, modified: 0 }; }
+  const visible = entries.filter(e => !isNoise(e.name));
   let modified = 0;
   try { modified = (await fs.promises.stat(full)).mtimeMs; } catch {}
   await mapLimit(visible.slice(0, 200), 16, async (e) => {
     try { modified = Math.max(modified, (await fs.promises.stat(path.join(full, e.name))).mtimeMs); } catch {}
   });
-
-  let iconPath = null;
-  const findIn = (entries, dir) => {
-    for (const n of ICON_NAMES) {
-      const hit = entries.find(e => e.isFile() && e.name.toLowerCase() === n);
-      if (hit) return path.join(dir, hit.name);
-    }
-    return null;
-  };
-  iconPath = findIn(inner, full);
-  if (!iconPath) {
-    for (const d of visible.filter(e => e.isDirectory()).slice(0, 24)) {
-      const sub = path.join(full, d.name);
-      iconPath = findIn(await readDirSafe(sub), sub);
-      if (iconPath) break;
-    }
-  }
-  if (!iconPath) {
-    const img = visible.find(e => e.isFile() && IMG_EXT.has(extOf(e.name)));
-    if (img) iconPath = path.join(full, img.name);
-  }
-
-  let desc = '';
-  const readme = inner.find(e => e.isFile() && /^readme(\.md|\.txt)?$/i.test(e.name));
-  if (readme) {
-    try {
-      const fh = await fs.promises.open(path.join(full, readme.name), 'r');
-      const buf = Buffer.alloc(8192);
-      const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-      await fh.close();
-      const line = buf.toString('utf8', 0, bytesRead).split(/\r?\n/).map(l => l.trim())
-        .find(l => l && !/^(#|!\[|\[!|<|---|===|```|\|)/.test(l));
-      if (line) desc = line.replace(/\*\*|__|`|\[([^\]]*)\]\([^)]*\)/g, '$1').slice(0, 160);
-    } catch {}
-  }
-
-  return {
-    path: full,
-    name: path.basename(full),
-    count: visible.length,
-    modified,
-    git: inner.some(e => e.name === '.git'),
-    icon: iconPath,
-    desc
-  };
+  return { path: full, name: path.basename(full), ok: true, count: visible.length, modified };
 }
 
 ipcMain.handle('projects:list', async () => {
-  const root = config.projectsRoot;
-  if (!root) return { root: null, ok: true, items: [] };
-  let entries;
-  try { entries = await fs.promises.readdir(root, { withFileTypes: true }); }
-  catch { return { root, ok: false, items: [] }; }
-  const dirs = entries.filter(e => e.isDirectory() && !isNoise(e.name)).slice(0, 120);
-  const items = await mapLimit(dirs, 6, (e) => projectInfo(path.join(root, e.name)));
-  items.sort((a, b) => b.modified - a.modified);
-  return { root, ok: true, items };
+  return mapLimit(config.projects, 6, projectInfo);
 });
 
-ipcMain.handle('projects:setRoot', async (_e, clear) => {
-  if (clear) { config.projectsRoot = null; saveConfig(); return state(); }
+ipcMain.handle('projects:add', async () => {
   const res = await dialog.showOpenDialog(win, {
-    title: 'Pasta dos seus projetos',
-    buttonLabel: 'Usar esta pasta',
-    defaultPath: config.projectsRoot || app.getPath('documents'),
-    properties: ['openDirectory']
+    title: 'Adicionar projeto',
+    buttonLabel: 'Adicionar',
+    defaultPath: app.getPath('documents'),
+    properties: ['openDirectory', 'multiSelections']
   });
-  if (!res.canceled && res.filePaths[0]) { config.projectsRoot = res.filePaths[0]; saveConfig(); }
+  if (!res.canceled && res.filePaths.length) {
+    config.projects = dedupe([...config.projects, ...res.filePaths]);
+    saveConfig();
+  }
+  return state();
+});
+
+ipcMain.handle('projects:remove', (_e, p) => {
+  config.projects = config.projects.filter(x => norm(x) !== norm(p));
+  saveConfig();
   return state();
 });
 
@@ -785,7 +746,7 @@ ipcMain.handle('sources:downloads', () => {
 });
 
 ipcMain.handle('app:reset', () => {
-  config = { sources: [], topics: [], projectsRoot: null, installToken: config.installToken, glass: cleanGlass(null), theme: 'system' };
+  config = { sources: [], topics: [], projects: [], installToken: config.installToken, glass: cleanGlass(null), theme: 'system' };
   nativeTheme.themeSource = 'system';
   saveConfig();
   rewatch();

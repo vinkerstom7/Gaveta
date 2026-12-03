@@ -1,4 +1,9 @@
 const NOVIDADES = {
+  '1.4.1': [
+    'Projetos agora são pastinhas em lista, e você adiciona qualquer pasta pelo +',
+    'Os atalhos do Início mostram só os seus tópicos',
+    'O app sempre abre no Início'
+  ],
   '1.4.0': [
     'Nova página Início com seus projetos, atalhos e o que chegou por último',
     'Tópicos: junte arquivos de qualquer pasta sem mover nada',
