@@ -1,7 +1,7 @@
 {
   "name": "gaveta",
   "productName": "Gaveta",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Seus downloads organizados, sem mover nada.",
   "main": "src/main/main.js",
   "author": {
@@ -71,7 +71,9 @@
     "electron-builder": "26.18.0"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1"
   },
   "homepage": "https://github.com/vinkerstom7/Gaveta"
 }

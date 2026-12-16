@@ -1,4 +1,12 @@
 const NOVIDADES = {
+  '1.5.0': [
+    'Clique no endereço para copiar ou digitar um caminho (Ctrl+L), com sugestões de pastas',
+    'Compactar em .zip e extrair zip, mcaddon, mcpack, rar e 7z pelo clique direito',
+    'Duplicar (Ctrl+D) e trocar a extensão ao renomear, tipo .zip para .mcaddon',
+    'Projetos com cor, em pastas grandes no Início, com atalhos para VS Code e Explorador',
+    'Arraste arquivos em cima de um projeto, pasta ou tópico para organizar',
+    'Opção para abrir as pastas do Windows direto na Gaveta (Configurações)'
+  ],
   '1.4.1': [
     'Projetos agora são pastinhas em lista, e você adiciona qualquer pasta pelo +',
     'Os atalhos do Início mostram só os seus tópicos',

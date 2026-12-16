@@ -32,3 +32,18 @@
     Pop $0
   ${endIf}
 !macroend
+
+!macro customUnInstall
+  ${ifNot} ${isUpdated}
+    ReadRegStr $0 HKCU "Software\Classes\Directory\shell" ""
+    ${if} $0 == "gaveta"
+      DeleteRegValue HKCU "Software\Classes\Directory\shell" ""
+    ${endIf}
+    ReadRegStr $0 HKCU "Software\Classes\Drive\shell" ""
+    ${if} $0 == "gaveta"
+      DeleteRegValue HKCU "Software\Classes\Drive\shell" ""
+    ${endIf}
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\gaveta"
+    DeleteRegKey HKCU "Software\Classes\Drive\shell\gaveta"
+  ${endIf}
+!macroend

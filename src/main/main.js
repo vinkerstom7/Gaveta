@@ -2,7 +2,9 @@ const { app, BrowserWindow, ipcMain, shell, nativeImage, nativeTheme, protocol, 
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
+const yazl = require('yazl');
+const yauzl = require('yauzl');
 const { GROUPS, CATEGORIES } = require('./categories');
 const { scanFolder, findDuplicates, statItem, isNoise, mapLimit, extOf } = require('./scanner');
 const legacy = require('./legacy');
@@ -41,7 +43,7 @@ function loadConfig() {
   let data = {};
   try { data = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch {}
   const sources = Array.isArray(data.sources) ? data.sources.filter(s => typeof s === 'string' && s.length) : [];
-  return { sources: dedupe(sources), topics: cleanTopics(data.topics), projects: loadProjects(data), installToken: typeof data.installToken === 'string' ? data.installToken : null, glass: cleanGlass(data.glass), theme: ['system', 'light', 'dark'].includes(data.theme) ? data.theme : 'system' };
+  return { sources: dedupe(sources), topics: cleanTopics(data.topics), projects: loadProjects(data), projectColors: cleanColors(data.projectColors), installToken: typeof data.installToken === 'string' ? data.installToken : null, glass: cleanGlass(data.glass), theme: ['system', 'light', 'dark'].includes(data.theme) ? data.theme : 'system' };
 }
 
 const MATERIALS = { off: 'none', mica: 'mica', tabbed: 'tabbed', acrylic: 'acrylic' };
@@ -93,6 +95,14 @@ function loadProjects(data) {
   } catch { return []; }
 }
 
+const FOLDER_COLORS = ['amarelo', 'azul', 'verde', 'roxo', 'rosa', 'laranja', 'vermelho', 'cinza'];
+
+function cleanColors(map) {
+  const out = {};
+  if (map && typeof map === 'object') for (const [k, v] of Object.entries(map)) if (FOLDER_COLORS.includes(v)) out[k] = v;
+  return out;
+}
+
 const TOPIC_COLORS = ['blue', 'purple', 'pink', 'orange', 'green', 'teal', 'yellow', 'red'];
 
 function cleanTopics(list) {
@@ -133,8 +143,14 @@ function dedupe(list) {
   return list.filter(p => { const k = norm(p); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
+const visitedRoots = new Set();
+
 function allowedRoots() {
-  return [...config.sources, ...config.projects];
+  return [...config.sources, ...config.projects, ...visitedRoots];
+}
+
+function allowVisit(dir) {
+  if (!isAllowed(dir)) visitedRoots.add(dir);
 }
 
 function isAllowed(p) {
@@ -391,6 +407,7 @@ function state() {
     theme: config.theme,
     topics: topicsState(),
     projects: config.projects,
+    projectColors: config.projectColors,
     freshInstall,
     sep: path.sep
   };
@@ -437,6 +454,9 @@ ipcMain.handle('open', async (_e, paths) => {
   const list = allowedList(paths).slice(0, 12);
   const errors = [];
   for (const p of list) {
+    let dir = false;
+    try { dir = (await fs.promises.stat(p)).isDirectory(); } catch {}
+    if (dir) { openInExplorer(p); continue; }
     const err = await shell.openPath(p);
     if (err) errors.push(p);
   }
@@ -447,8 +467,13 @@ ipcMain.handle('reveal', (_e, p) => {
   if (isAllowed(p)) shell.showItemInFolder(p);
 });
 
+function openInExplorer(p) {
+  if (!isWin) return shell.openPath(p);
+  try { spawn('explorer.exe', [p], { detached: true, stdio: 'ignore' }).unref(); } catch {}
+}
+
 ipcMain.handle('openFolder', (_e, p) => {
-  if (isAllowed(p)) return shell.openPath(p);
+  if (isAllowed(p)) return openInExplorer(p);
 });
 
 ipcMain.handle('trash', async (_e, paths) => {
@@ -721,8 +746,270 @@ ipcMain.handle('projects:add', async () => {
 
 ipcMain.handle('projects:remove', (_e, p) => {
   config.projects = config.projects.filter(x => norm(x) !== norm(p));
+  delete config.projectColors[p];
   saveConfig();
   return state();
+});
+
+ipcMain.handle('projects:color', (_e, p, color) => {
+  if (config.projects.some(x => norm(x) === norm(p))) {
+    if (FOLDER_COLORS.includes(color) && color !== 'amarelo') config.projectColors[p] = color;
+    else delete config.projectColors[p];
+    saveConfig();
+  }
+  return state();
+});
+
+ipcMain.handle('projects:reorder', (_e, order) => {
+  if (Array.isArray(order)) {
+    const byKey = new Map(config.projects.map(p => [norm(p), p]));
+    const next = order.map(p => byKey.get(norm(String(p)))).filter(Boolean);
+    for (const p of config.projects) if (!next.includes(p)) next.push(p);
+    config.projects = [...new Set(next)];
+    saveConfig();
+  }
+  return state();
+});
+
+ipcMain.handle('openCode', (_e, p) => {
+  if (!isAllowed(p)) return false;
+  return shell.openExternal('vscode://file/' + encodeURI(p.replace(/\\/g, '/'))).then(() => true, () => false);
+});
+
+const PLACE_ALIASES = {
+  downloads: 'downloads', download: 'downloads',
+  documentos: 'documents', documents: 'documents',
+  'área de trabalho': 'desktop', 'area de trabalho': 'desktop', desktop: 'desktop',
+  imagens: 'pictures', pictures: 'pictures', fotos: 'pictures',
+  vídeos: 'videos', videos: 'videos', músicas: 'music', musicas: 'music', music: 'music'
+};
+
+function expandPath(input) {
+  let s = String(input || '').trim().replace(/^"(.*)"$/, '$1');
+  if (!s) return null;
+  const alias = PLACE_ALIASES[s.toLowerCase()];
+  if (alias) return app.getPath(alias);
+  if (s === '~' || s.startsWith('~/') || s.startsWith('~\\')) s = path.join(app.getPath('home'), s.slice(1));
+  s = s.replace(/%([^%]+)%/g, (m, k) => process.env[k] ?? process.env[k.toUpperCase()] ?? m);
+  if (isWin && /^[a-z]:$/i.test(s)) s += '\\';
+  return path.isAbsolute(s) ? path.normalize(s) : null;
+}
+
+ipcMain.handle('nav:resolve', async (_e, input) => {
+  const p = expandPath(input);
+  if (!p) return { error: 'invalid' };
+  let st;
+  try { st = await fs.promises.stat(p); } catch { return { error: 'missing' }; }
+  if (st.isDirectory()) { allowVisit(p); return { dir: p }; }
+  const dir = path.dirname(p);
+  allowVisit(dir);
+  return { dir, file: p };
+});
+
+ipcMain.handle('nav:complete', async (_e, input) => {
+  const raw = String(input || '');
+  const p = expandPath(raw);
+  if (!p) return [];
+  const endsSep = /[\\/]$/.test(raw);
+  const dir = endsSep ? p : path.dirname(p);
+  const prefix = endsSep ? '' : path.basename(p).toLowerCase();
+  let entries;
+  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return []; }
+  return entries
+    .filter(e => e.isDirectory() && !e.name.startsWith('$') && e.name.toLowerCase().startsWith(prefix))
+    .map(e => path.join(dir, e.name))
+    .sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }))
+    .slice(0, 12);
+});
+
+ipcMain.handle('nav:allow', (_e, dir) => {
+  if (typeof dir === 'string' && path.isAbsolute(dir)) {
+    try { if (fs.statSync(dir).isDirectory()) allowVisit(dir); } catch {}
+  }
+});
+
+const ARCHIVE_ZIP = new Set(['zip', 'mcaddon', 'mcpack', 'mcworld', 'mctemplate', 'jar']);
+const ARCHIVE_TAR = new Set(['rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz']);
+
+function stripExt(name) {
+  const ext = path.extname(name);
+  return ext ? name.slice(0, -ext.length) : name;
+}
+
+async function addToZip(zip, full, rel) {
+  const st = await fs.promises.lstat(full);
+  if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) {
+    const entries = await fs.promises.readdir(full);
+    if (!entries.length) zip.addEmptyDirectory(rel.replace(/\\/g, '/'));
+    for (const name of entries) await addToZip(zip, path.join(full, name), path.join(rel, name));
+  } else if (st.isFile()) {
+    zip.addFile(full, rel.replace(/\\/g, '/'), { mtime: st.mtime });
+  }
+}
+
+ipcMain.handle('fs:compress', async (_e, paths) => {
+  const list = allowedList(paths);
+  if (!list.length) return { error: 'denied' };
+  const dir = path.dirname(list[0]);
+  const base = list.length === 1 ? stripExt(path.basename(list[0])) || path.basename(list[0]) : path.basename(dir) || 'Arquivos';
+  const dest = uniquePath(dir, `${base}.zip`, false);
+  if (!dest) return { error: 'fail' };
+  try {
+    const zip = new yazl.ZipFile();
+    const done = new Promise((resolve, reject) => {
+      const out = fs.createWriteStream(dest);
+      out.on('close', resolve);
+      out.on('error', reject);
+      zip.outputStream.on('error', reject).pipe(out);
+    });
+    for (const p of list) {
+      if (norm(p) === norm(dest)) continue;
+      await addToZip(zip, p, path.basename(p));
+    }
+    zip.end();
+    await done;
+  } catch {
+    try { await fs.promises.rm(dest, { force: true }); } catch {}
+    return { error: 'fail' };
+  }
+  scheduleChanged();
+  return { path: dest };
+});
+
+function extractZip(file, dest) {
+  return new Promise((resolve, reject) => {
+    yauzl.open(file, { lazyEntries: true, autoClose: true }, (err, zip) => {
+      if (err) return reject(err);
+      const root = path.resolve(dest);
+      zip.on('error', reject);
+      zip.on('end', resolve);
+      zip.on('entry', (entry) => {
+        const name = entry.fileName.replace(/\\/g, '/');
+        const target = path.resolve(root, ...name.split('/').filter(Boolean));
+        if (target !== root && !target.startsWith(root + path.sep)) { zip.readEntry(); return; }
+        if (name.endsWith('/')) {
+          fs.promises.mkdir(target, { recursive: true }).then(() => zip.readEntry(), reject);
+          return;
+        }
+        fs.promises.mkdir(path.dirname(target), { recursive: true }).then(() => {
+          zip.openReadStream(entry, (e2, stream) => {
+            if (e2) return reject(e2);
+            const out = fs.createWriteStream(target);
+            out.on('error', reject);
+            out.on('close', () => zip.readEntry());
+            stream.on('error', reject).pipe(out);
+          });
+        }, reject);
+      });
+      zip.readEntry();
+    });
+  });
+}
+
+function extractTar(file, dest) {
+  return new Promise((resolve, reject) => {
+    execFile(isWin ? 'tar.exe' : 'tar', ['-xf', file, '-C', dest], { windowsHide: true, timeout: 10 * 60 * 1000 }, (err) => (err ? reject(err) : resolve()));
+  });
+}
+
+ipcMain.handle('fs:extract', async (_e, file) => {
+  if (!isAllowed(file)) return { error: 'denied' };
+  const ext = path.extname(file).slice(1).toLowerCase();
+  const zipLike = ARCHIVE_ZIP.has(ext);
+  if (!zipLike && !ARCHIVE_TAR.has(ext)) return { error: 'format' };
+  const dir = path.dirname(file);
+  const dest = uniquePath(dir, stripExt(path.basename(file)).replace(/\.tar$/i, '') || 'Extraído', true);
+  if (!dest) return { error: 'fail' };
+  try {
+    await fs.promises.mkdir(dest);
+    if (zipLike) await extractZip(file, dest);
+    else await extractTar(file, dest);
+  } catch {
+    try { await fs.promises.rm(dest, { recursive: true, force: true }); } catch {}
+    return { error: zipLike ? 'fail' : 'format' };
+  }
+  scheduleChanged();
+  return { path: dest };
+});
+
+ipcMain.handle('fs:duplicate', async (_e, paths) => {
+  const done = [];
+  let failed = 0;
+  for (const src of allowedList(paths)) {
+    if (isSourceRoot(src)) { failed++; continue; }
+    try {
+      const st = await fs.promises.stat(src);
+      const name = path.basename(src);
+      const ext = st.isDirectory() ? '' : path.extname(name);
+      const base = ext ? name.slice(0, -ext.length) : name;
+      const dest = uniquePath(path.dirname(src), `${base} - Cópia${ext}`, st.isDirectory());
+      if (!dest) { failed++; continue; }
+      await fs.promises.cp(src, dest, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true });
+      done.push(dest);
+    } catch { failed++; }
+  }
+  scheduleChanged();
+  return { done, failed };
+});
+
+const SHELL_KEYS = ['HKCU\\Software\\Classes\\Directory\\shell', 'HKCU\\Software\\Classes\\Drive\\shell'];
+
+function reg(args) {
+  return new Promise((resolve) => {
+    execFile('reg.exe', args, { windowsHide: true }, (err, stdout) => resolve({ ok: !err, out: String(stdout || '') }));
+  });
+}
+
+async function isDefaultFolderApp() {
+  if (!isWin) return false;
+  const r = await reg(['query', SHELL_KEYS[0], '/ve']);
+  return r.ok && /REG_SZ\s+gaveta\s*$/im.test(r.out);
+}
+
+async function setDefaultFolderApp(on) {
+  if (!isWin || DEV) return false;
+  const exe = process.execPath;
+  for (const key of SHELL_KEYS) {
+    if (on) {
+      await reg(['add', `${key}\\gaveta`, '/ve', '/d', 'Abrir na Gaveta', '/f']);
+      await reg(['add', `${key}\\gaveta`, '/v', 'Icon', '/d', exe, '/f']);
+      await reg(['add', `${key}\\gaveta\\command`, '/ve', '/d', `"${exe}" "%1"`, '/f']);
+      await reg(['add', key, '/ve', '/d', 'gaveta', '/f']);
+    } else {
+      const cur = await reg(['query', key, '/ve']);
+      if (cur.ok && /REG_SZ\s+gaveta\s*$/im.test(cur.out)) await reg(['delete', key, '/ve', '/f']);
+      await reg(['delete', `${key}\\gaveta`, '/f']);
+    }
+  }
+  return isDefaultFolderApp();
+}
+
+ipcMain.handle('defaultApp:get', () => isDefaultFolderApp());
+ipcMain.handle('defaultApp:set', (_e, on) => setDefaultFolderApp(!!on));
+
+function folderArg(argv) {
+  for (const a of argv.slice(1)) {
+    if (!a || a.startsWith('-') || !path.isAbsolute(a)) continue;
+    try { if (fs.statSync(a).isDirectory()) return path.normalize(a); } catch {}
+  }
+  return null;
+}
+
+let pendingFolder = folderArg(process.argv);
+
+function openFolderInApp(dir) {
+  if (!dir) return;
+  allowVisit(dir);
+  if (win && !win.webContents.isLoading()) notify('open-folder', dir);
+  else pendingFolder = dir;
+}
+
+ipcMain.handle('startFolder', () => {
+  const dir = pendingFolder;
+  pendingFolder = null;
+  if (dir) allowVisit(dir);
+  return dir;
 });
 
 ipcMain.handle('sources:add', async () => {
@@ -746,7 +1033,7 @@ ipcMain.handle('sources:downloads', () => {
 });
 
 ipcMain.handle('app:reset', () => {
-  config = { sources: [], topics: [], projects: [], installToken: config.installToken, glass: cleanGlass(null), theme: 'system' };
+  config = { sources: [], topics: [], projects: [], projectColors: {}, installToken: config.installToken, glass: cleanGlass(null), theme: 'system' };
   nativeTheme.themeSource = 'system';
   saveConfig();
   rewatch();
@@ -883,10 +1170,11 @@ if (isWin) {
   } catch {}
 }
 
-app.on('second-instance', () => {
+app.on('second-instance', (_e, argv) => {
   if (!win) return;
   if (win.isMinimized()) win.restore();
   win.focus();
+  openFolderInApp(folderArg(argv));
 });
 
 app.whenReady().then(() => {

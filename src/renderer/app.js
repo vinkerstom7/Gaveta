@@ -57,6 +57,7 @@ const S = {
   recent: false,
   topics: [],
   projectPaths: [],
+  projectColors: {},
   projects: null,
   collapsed: store.get('collapsed', {}) || {},
   query: '',
@@ -111,7 +112,13 @@ function monthLabel(key) { const [y, m] = key.split('-').map(Number); return cap
 function plural(n, one, many) { return nf.format(n) + ' ' + (n === 1 ? one : many); }
 function normalize(s) { return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
 function baseName(p) { const parts = p.split(/[\\/]/).filter(Boolean); return parts[parts.length - 1] || p; }
-function dirName(p) { const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/')); return i > 0 ? p.slice(0, i) : p; }
+function dirName(p) {
+  const t = p.length > 3 ? p.replace(/[\\/]+$/, '') : p;
+  const i = Math.max(t.lastIndexOf('\\'), t.lastIndexOf('/'));
+  if (i < 0) return p;
+  const d = i === 0 ? '/' : t.slice(0, i);
+  return /^[a-z]:$/i.test(d) ? d + '\\' : d;
+}
 function sameSource(a, b) { return a.toLowerCase() === b.toLowerCase(); }
 function catLabel(id) { return S.catById.get(id)?.label || 'Outros'; }
 const DPR = Math.min(2, window.devicePixelRatio || 1);
@@ -140,8 +147,24 @@ const TOPIC_HEX = { blue: '#4c8dff', purple: '#a78bfa', pink: '#f472b6', orange:
 const TOPIC_COLOR_NAMES = { blue: 'Azul', purple: 'Roxo', pink: 'Rosa', orange: 'Laranja', green: 'Verde', teal: 'Turquesa', yellow: 'Amarelo', red: 'Vermelho' };
 function topicById(id) { return S.topics.find((t) => t.id === id) || null; }
 function topicColor(t) { return TOPIC_HEX[t && t.color] || TOPIC_HEX.blue; }
-function drawerIcon(cls) {
-  return `<span class="drawer ${cls}" aria-hidden="true"><svg viewBox="0 0 32 32"><defs><linearGradient id="gv-ff" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd970"/><stop offset="1" stop-color="#f4b91f"/></linearGradient></defs><path d="M3 8.2C3 6.99 3.99 6 5.2 6h6.13c.58 0 1.14.23 1.55.64L14.6 8.4h12.2c1.21 0 2.2.99 2.2 2.2v13.2c0 1.21-.99 2.2-2.2 2.2H5.2C3.99 26 3 25.01 3 23.8Z" fill="#dc9a0c"/><path d="M3 12.6c0-1.21.99-2.2 2.2-2.2h21.6c1.21 0 2.2.99 2.2 2.2v11.2c0 1.21-.99 2.2-2.2 2.2H5.2C3.99 26 3 25.01 3 23.8Z" fill="url(#gv-ff)"/><path d="M5.2 10.4h21.6c1.21 0 2.2.99 2.2 2.2v.6c0-1.21-.99-2.2-2.2-2.2H5.2C3.99 11 3 11.99 3 13.2v-.6c0-1.21.99-2.2 2.2-2.2Z" fill="#fff" opacity=".45"/></svg></span>`;
+const FOLDER_PALETTE = {
+  amarelo: ['#dc9a0c', '#ffd970', '#f4b91f'],
+  azul: ['#2a64c8', '#8fbcff', '#4a8df0'],
+  verde: ['#1c8a4c', '#86e3ad', '#2fbf6e'],
+  roxo: ['#5f3fbf', '#c8b0ff', '#8b64ee'],
+  rosa: ['#b83a76', '#ffadd2', '#ec5f9f'],
+  laranja: ['#c75a12', '#ffb583', '#f5843a'],
+  vermelho: ['#b3352a', '#ff9d93', '#e5534b'],
+  cinza: ['#5d6470', '#d3d8df', '#9aa1ab']
+};
+const FOLDER_NAMES = { amarelo: 'Amarelo', azul: 'Azul', verde: 'Verde', roxo: 'Roxo', rosa: 'Rosa', laranja: 'Laranja', vermelho: 'Vermelho', cinza: 'Cinza' };
+
+function projectColor(p) { return (S.projectColors && S.projectColors[p]) || 'amarelo'; }
+
+function drawerIcon(cls, color = 'amarelo') {
+  const [back, top, bottom] = FOLDER_PALETTE[color] || FOLDER_PALETTE.amarelo;
+  const id = `gv-${color}`;
+  return `<span class="drawer ${cls}" aria-hidden="true"><svg viewBox="0 0 32 32"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${top}"/><stop offset="1" stop-color="${bottom}"/></linearGradient></defs><path d="M3 8.2C3 6.99 3.99 6 5.2 6h6.13c.58 0 1.14.23 1.55.64L14.6 8.4h12.2c1.21 0 2.2.99 2.2 2.2v13.2c0 1.21-.99 2.2-2.2 2.2H5.2C3.99 26 3 25.01 3 23.8Z" fill="${back}"/><path d="M3 12.6c0-1.21.99-2.2 2.2-2.2h21.6c1.21 0 2.2.99 2.2 2.2v11.2c0 1.21-.99 2.2-2.2 2.2H5.2C3.99 26 3 25.01 3 23.8Z" fill="url(#${id})"/><path d="M5.2 10.4h21.6c1.21 0 2.2.99 2.2 2.2v.6c0-1.21-.99-2.2-2.2-2.2H5.2C3.99 11 3 11.99 3 13.2v-.6c0-1.21.99-2.2 2.2-2.2Z" fill="#fff" opacity=".45"/></svg></span>`;
 }
 
 function isProjectsRoot(p) { return !!p && S.projectPaths.some((x) => sameSource(x, p)); }
@@ -326,8 +349,8 @@ function renderSidebar() {
   const projects = S.projectPaths.map((p) => {
     const active = S.folder && (sameSource(S.folder, p) || S.folder.toLowerCase().startsWith(p.toLowerCase() + S.sep));
     return `
-      <button class="nav-item ${active ? 'active' : ''}" data-project="${esc(p)}" title="${esc(p)}">
-        <span class="glyph">${drawerIcon('sm')}</span>
+      <button class="nav-item ${active ? 'active' : ''}" data-project="${esc(p)}" title="${esc(p)}" draggable="true">
+        <span class="glyph">${drawerIcon('sm', projectColor(p))}</span>
         <span class="label">${esc(baseName(p))}</span>
       </button>`;
   }).join('') || `<button class="nav-item hint" data-add-project><span class="glyph">${icon('plus')}</span><span class="label">Adicionar projeto</span></button>`;
@@ -1071,12 +1094,20 @@ function confirmModal({ title, body, confirm, danger }) {
   });
 }
 
+function dismissToast(el) {
+  if (!el || el.classList.contains('out')) return;
+  el.classList.add('out');
+  setTimeout(() => el.remove(), 220);
+}
+
 function toast(text, error = false) {
   const el = document.createElement('div');
-  el.className = 'toast' + (error ? ' err' : '');
-  el.innerHTML = `<span class="badge-ico">${icon(error ? 'close' : 'check')}</span><span>${esc(text)}</span>`;
+  const busy = !error && text.endsWith('…');
+  el.className = 'toast' + (error ? ' err' : '') + (busy ? ' busy' : '');
+  el.innerHTML = `<span class="badge-ico">${busy ? '<span class="spin"></span>' : icon(error ? 'close' : 'check')}</span><span>${esc(text)}</span>`;
   $('#toasts').appendChild(el);
-  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 220); }, error ? 5000 : 3000);
+  if (!busy) setTimeout(() => dismissToast(el), error ? 5000 : 3000);
+  return el;
 }
 
 let flyoutItems = [];
@@ -1145,6 +1176,10 @@ function showMenu(x, y, items) {
     { label: 'Copiar', icon: 'copy', key: 'Ctrl+C', run: () => runAction('copy') },
     ...(folder ? [{ label: 'Colar aqui dentro', icon: 'paste', run: () => pasteInto(it.path) }] : []),
     { label: 'Renomear', icon: 'rename', key: 'F2', disabled: !one, run: () => runAction('rename') },
+    { label: 'Duplicar', icon: 'copy', key: 'Ctrl+D', run: () => duplicateItems(items) },
+    { sep: true },
+    { label: 'Compactar em .zip', icon: 'compactados', run: () => compressItems(items) },
+    ...(one && isArchive(it) ? [{ label: 'Extrair aqui', icon: 'open', run: () => extractItem(it) }] : []),
     { sep: true },
     { label: one ? 'Copiar caminho' : 'Copiar caminhos', icon: 'copy', key: 'Ctrl+Shift+C', run: () => runAction('copypath') },
     ...(folder ? [] : [{ label: REVEAL_LABEL, icon: 'reveal', run: () => runAction('reveal') }]),
@@ -1218,6 +1253,45 @@ async function pasteInto(dir) {
   }
   if (res.failed) toast(`${plural(res.failed, 'item não pôde', 'itens não puderam')} ser colado${res.failed === 1 ? '' : 's'}`, true);
   await refresh();
+}
+
+const ARCHIVE_EXTS = new Set(['zip', 'mcaddon', 'mcpack', 'mcworld', 'mctemplate', 'jar', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz']);
+function isArchive(item) { return !item.dir && ARCHIVE_EXTS.has((item.ext || '').toLowerCase()); }
+
+async function selectAfterRefresh(paths) {
+  S.selected = new Set(paths);
+  S.focus = S.anchor = paths[paths.length - 1] || null;
+  await refresh();
+  if (S.focus && elByPath.has(S.focus)) ensureVisible(S.focus);
+}
+
+async function compressItems(items) {
+  closeFlyout();
+  if (!items.length) return;
+  const t = toast(items.length === 1 ? `Compactando ${items[0].name}…` : `Compactando ${plural(items.length, 'item', 'itens')}…`);
+  const res = await api.compress(items.map((i) => i.path));
+  dismissToast(t);
+  if (res.error) { toast('Não deu para compactar', true); return; }
+  toast(`Criado ${baseName(res.path)}`);
+  await selectAfterRefresh([res.path]);
+}
+
+async function extractItem(item) {
+  closeFlyout();
+  const t = toast(`Extraindo ${item.name}…`);
+  const res = await api.extract(item.path);
+  dismissToast(t);
+  if (res.error) { toast(res.error === 'format' ? 'Esse formato não dá para extrair aqui' : 'Não deu para extrair', true); return; }
+  toast(`Extraído em ${baseName(res.path)}`);
+  await selectAfterRefresh([res.path]);
+}
+
+async function duplicateItems(items) {
+  closeFlyout();
+  if (!items.length) return;
+  const res = await api.duplicate(items.map((i) => i.path));
+  if (res.failed) toast(`${plural(res.failed, 'item não pôde', 'itens não puderam')} ser duplicado${res.failed === 1 ? '' : 's'}`, true);
+  if (res.done.length) await selectAfterRefresh(res.done);
 }
 
 async function newFolder() {
@@ -1526,6 +1600,11 @@ function bindEvents() {
   });
 
   view.addEventListener('dragstart', (e) => {
+    if (S.mode === 'home') {
+      const rc = e.target.closest('[data-home-recent]');
+      if (rc) { e.preventDefault(); api.startDrag([rc.dataset.homeRecent]); }
+      return;
+    }
     const item = itemFromEvent(e);
     e.preventDefault();
     if (!item) return;
@@ -1671,7 +1750,7 @@ function bindEvents() {
       const p = el.dataset.source || el.dataset.project;
       items.push({ label: IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos', icon: 'reveal', run: () => api.openFolder(p) });
       if (el.dataset.source) items.push({ sep: true }, { label: 'Tirar da Gaveta', icon: 'close', danger: true, run: () => removeSource(p) });
-      else items.push({ sep: true }, { label: 'Tirar dos projetos', icon: 'close', danger: true, run: () => removeProject(p) });
+      else { projectMenu(p, e.clientX, e.clientY); return; }
     }
     openFlyout(items, { x: e.clientX, y: e.clientY });
   });
@@ -1786,6 +1865,7 @@ function bindEvents() {
     const ctrl = e.ctrlKey || e.metaKey;
 
     if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); search.focus(); search.select(); return; }
+    if ((ctrl && e.key.toLowerCase() === 'l') || (e.altKey && e.key.toLowerCase() === 'd') || e.key === 'F4') { e.preventDefault(); editAddress(); return; }
     if (inField) return;
     if (e.key === '/') { e.preventDefault(); search.focus(); return; }
 
@@ -1807,6 +1887,8 @@ function bindEvents() {
       e.preventDefault();
       S.selected = new Set(S.visible.map((i) => i.path));
       renderSelection();
+    } else if (ctrl && e.key.toLowerCase() === 'd') {
+      if (S.selected.size) { e.preventDefault(); duplicateItems(selectedItems()); }
     } else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'c') {
       if (S.selected.size) { e.preventDefault(); copyPaths(selectedItems()); }
     } else if (ctrl && e.key.toLowerCase() === 'c') {
@@ -1971,9 +2053,54 @@ async function addProject() {
   await loadProjects();
 }
 
+function projectMenu(p, x, y) {
+  const loc = { ...PLACE, folder: p, source: rootOf(p) };
+  openFlyout([
+    { label: 'Abrir', icon: 'open', run: () => enterFolder(p) },
+    { label: 'Abrir em nova aba', icon: 'plus', run: () => newTab(loc) },
+    { label: 'Abrir no VS Code', icon: 'codigo', run: () => openInCode(p) },
+    { label: IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos', icon: 'reveal', run: () => api.openFolder(p) },
+    { label: 'Copiar caminho', icon: 'copy', run: () => { navigator.clipboard.writeText(p).catch(() => {}); toast('Caminho copiado'); } },
+    { sep: true },
+    { label: 'Mudar cor', icon: 'pastas', run: () => openFlyout(Object.keys(FOLDER_PALETTE).map((c) => ({ label: FOLDER_NAMES[c], radio: projectColor(p) === c, run: () => setProjectColor(p, c) })), { x, y }) },
+    { sep: true },
+    { label: 'Tirar dos projetos', icon: 'close', danger: true, run: () => removeProject(p) }
+  ], { x, y });
+}
+
+async function openInCode(p) {
+  const ok = await api.openCode(p);
+  if (!ok) toast('Não achei o VS Code instalado', true);
+}
+
+async function setProjectColor(p, color) {
+  closeFlyout();
+  const st = await api.projectColor(p, color);
+  S.projectColors = st.projectColors || {};
+  renderSidebar();
+  if (S.mode === 'home') renderHome();
+}
+
+async function moveProject(from, to, after) {
+  if (sameSource(from, to)) return;
+  const order = S.projectPaths.filter((p) => !sameSource(p, from));
+  let i = order.findIndex((p) => sameSource(p, to));
+  if (i < 0) i = order.length; else if (after) i++;
+  order.splice(i, 0, from);
+  const st = await api.reorderProjects(order);
+  S.projectPaths = st.projects;
+  if (S.projects) {
+    const byPath = new Map(S.projects.map((x) => [x.path.toLowerCase(), x]));
+    S.projects = S.projectPaths.map((p) => byPath.get(p.toLowerCase())).filter(Boolean);
+  }
+  renderSidebar();
+  if (S.mode === 'home') renderHome();
+}
+
 async function removeProject(p) {
   const st = await api.removeProject(p);
   S.projectPaths = st.projects;
+  S.projectColors = st.projectColors || {};
   if (S.folder && (sameSource(S.folder, p) || S.folder.toLowerCase().startsWith(p.toLowerCase() + S.sep))) await navigate({ mode: 'home' });
   await loadProjects();
 }
@@ -2288,12 +2415,22 @@ function renderHome() {
         <div><strong>Seus projetos ficam aqui</strong><span>Adicione as pastas que você mais usa, de qualquer lugar do PC.</span></div>
         <button class="btn accent" data-add-project>Adicionar projeto</button>
       </div>`
-    : `<div class="pj-list">${(list.length ? list : S.projectPaths.map((p) => ({ path: p, name: baseName(p), ok: true }))).map((p) => `
-      <button class="pj" data-open-project="${esc(p.path)}" title="${esc(p.path)}">
-        ${p.ok === false ? `<span class="pj-ico warn">${icon('warning')}</span>` : drawerIcon('lg')}
-        <span class="pj-text"><span class="pj-name">${esc(p.name)}</span><span class="pj-path">${esc(dirName(p.path))}</span></span>
-        <span class="pj-meta">${p.ok === false ? 'Pasta não encontrada' : p.count != null ? `${plural(p.count, 'item', 'itens')} · ${esc(relTime(p.modified))}` : ''}</span>
-      </button>`).join('')}</div>`;
+    : `<div class="pj-grid">${(list.length ? list : S.projectPaths.map((p) => ({ path: p, name: baseName(p), ok: true }))).map((p) => `
+      <div class="pj-tile ${p.ok === false ? 'missing' : ''}" data-project="${esc(p.path)}" draggable="true">
+        <button class="pj-main" data-open-project="${esc(p.path)}" title="${esc(p.path)}">
+          ${p.ok === false ? `<span class="pj-ico warn">${icon('warning')}</span>` : drawerIcon('xl', projectColor(p.path))}
+          <span class="pj-name">${esc(p.name)}</span>
+          <span class="pj-meta">${p.ok === false ? 'Pasta não encontrada' : p.count != null ? `${plural(p.count, 'item', 'itens')} · ${esc(relTime(p.modified))}` : ''}</span>
+        </button>
+        <div class="pj-actions">
+          <button data-pj-act="code" data-path="${esc(p.path)}" title="Abrir no VS Code" aria-label="Abrir no VS Code">${icon('codigo')}</button>
+          <button data-pj-act="explorer" data-path="${esc(p.path)}" title="${IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos'}" aria-label="Abrir no Explorador">${icon('reveal')}</button>
+          <button data-pj-act="copy" data-path="${esc(p.path)}" title="Copiar caminho" aria-label="Copiar caminho">${icon('copy')}</button>
+          <button data-pj-act="more" data-path="${esc(p.path)}" title="Mais opções" aria-label="Mais opções">${icon('more')}</button>
+        </div>
+      </div>`).join('')}
+      <button class="pj-tile add" data-add-project><span class="pj-add-ico">${icon('plus')}</span><span class="pj-name">Adicionar projeto</span></button>
+    </div>`;
 
   const shortcuts = [
     ...S.topics.map((t) => `
@@ -2306,7 +2443,7 @@ function renderHome() {
 
   const recent = S.items.filter((i) => !i.dir).sort((a, b) => b.date - a.date).slice(0, 8);
   const recentHtml = recent.length ? recent.map((it) => `
-      <button class="rc" data-home-recent="${esc(it.path)}" title="${esc(it.name)}">
+      <button class="rc" data-home-recent="${esc(it.path)}" title="${esc(it.name)}" draggable="true">
         <span class="rc-thumb"><img src="${tileSrc(it, 64)}" alt="" draggable="false" decoding="async" loading="lazy" ${isDirect(it) && it.size < 64 * 1024 ? 'class="pixel"' : ''}>${placeholder(it.cat)}</span>
         <span class="rc-text"><span class="rc-name">${esc(it.name)}</span><span class="rc-meta">${esc(catLabel(it.cat))} · ${esc(relTime(it.date))}</span></span>
       </button>`).join('') : `<div class="home-loading">Nada ainda.</div>`;
@@ -2315,7 +2452,7 @@ function renderHome() {
     <div class="home">
       <div class="home-main">
         <section class="home-sec">
-          <div class="hs-head"><h2>Projetos</h2><span class="spacer"></span>${S.projectPaths.length ? `<button class="btn subtle" data-add-project>${icon('plus')}Adicionar</button>` : ''}</div>
+          <div class="hs-head"><h2>Projetos</h2>${S.projectPaths.length > 1 ? '<span class="hs-sub">Arraste para reorganizar</span>' : ''}</div>
           ${projects}
         </section>
         <section class="home-sec">
@@ -2334,10 +2471,122 @@ function renderHome() {
   }
 }
 
+const PROJECT_MIME = 'application/x-gaveta-project';
+let dragProject = null;
+let dropEl = null;
+
+function clearDrop() {
+  if (dropEl) dropEl.classList.remove('drop-into', 'drop-before', 'drop-after');
+  dropEl = null;
+}
+
+function dropTargetFor(el, projectDrag) {
+  if (!(el instanceof Element)) return null;
+  if (projectDrag) {
+    const pj = el.closest('[data-project]');
+    return pj && dragProject && !sameSource(pj.dataset.project, dragProject) ? { kind: 'reorder', el: pj, path: pj.dataset.project } : null;
+  }
+  const topic = el.closest('[data-topic], [data-home-topic]');
+  if (topic) return { kind: 'topic', el: topic, id: topic.dataset.topic || topic.dataset.homeTopic };
+  const pj = el.closest('[data-project]');
+  if (pj) return { kind: 'folder', el: pj, path: pj.dataset.project };
+  const src = el.closest('#sidebar [data-source]');
+  if (src) return { kind: 'folder', el: src, path: src.dataset.source };
+  if (S.mode === 'browse' && el.closest('#scroller')) {
+    const tile = el.closest('[data-i]');
+    const item = tile ? S.visible[+tile.dataset.i] : null;
+    if (item && item.dir) return { kind: 'folder', el: tile, path: item.path };
+    if (S.topic) return { kind: 'topic', el: $('#scroller'), id: S.topic };
+    const target = pasteTarget();
+    if (target) return { kind: 'folder', el: $('#scroller'), path: target };
+  }
+  return null;
+}
+
+async function dropPaths(target, paths, copy) {
+  if (target.kind === 'topic') {
+    const res = await api.topicAdd(target.id, paths);
+    S.topics = res.topics;
+    const t = topicById(target.id);
+    renderSidebar();
+    if (S.mode === 'home') renderHome();
+    toast(res.added ? `${plural(res.added, 'item adicionado', 'itens adicionados')} a “${t ? t.name : 'tópico'}”` : 'Esses itens já estão no tópico ou ficam fora das suas pastas', !res.added);
+    if (S.topic === target.id) await refresh();
+    return;
+  }
+  const list = paths.filter((p) => !sameSource(p, target.path) && !sameSource(dirName(p), target.path) && !target.path.toLowerCase().startsWith(p.toLowerCase() + S.sep));
+  if (!list.length) return;
+  const res = await api.paste(list, target.path, !copy);
+  if (res.error) { toast('Não dá para soltar aqui', true); return; }
+  if (res.done.length) toast(`${plural(res.done.length, copy ? 'item copiado' : 'item movido', copy ? 'itens copiados' : 'itens movidos')} para ${baseName(target.path)}`);
+  if (res.failed) toast(`${plural(res.failed, 'item não pôde', 'itens não puderam')} ser ${copy ? 'copiado' : 'movido'}${res.failed === 1 ? '' : 's'}`, true);
+  await refresh();
+  if (S.projectPaths.length) loadProjects();
+}
+
+function bindDragDrop() {
+  document.addEventListener('dragstart', (e) => {
+    const pj = e.target instanceof Element && e.target.closest('[data-project][draggable="true"]');
+    if (!pj) return;
+    dragProject = pj.dataset.project;
+    e.dataTransfer.setData(PROJECT_MIME, dragProject);
+    e.dataTransfer.effectAllowed = 'move';
+    pj.classList.add('dragging');
+  });
+  document.addEventListener('dragend', () => {
+    for (const el of document.querySelectorAll('[data-project].dragging')) el.classList.remove('dragging');
+    dragProject = null;
+    clearDrop();
+  });
+  document.addEventListener('dragover', (e) => {
+    const types = [...e.dataTransfer.types];
+    const projectDrag = types.includes(PROJECT_MIME);
+    if (!projectDrag && !types.includes('Files')) return;
+    const t = dropTargetFor(e.target, projectDrag);
+    if (!t) { clearDrop(); return; }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = projectDrag ? 'move' : t.kind === 'topic' ? 'link' : e.ctrlKey ? 'copy' : 'move';
+    let cls = 'drop-into';
+    if (t.kind === 'reorder') {
+      const r = t.el.getBoundingClientRect();
+      const after = t.el.classList.contains('pj-tile') ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2;
+      cls = after ? 'drop-after' : 'drop-before';
+    }
+    if (dropEl !== t.el || !t.el.classList.contains(cls)) {
+      clearDrop();
+      dropEl = t.el;
+      t.el.classList.add(cls);
+    }
+  });
+  document.addEventListener('dragleave', (e) => {
+    if (!e.relatedTarget || !document.documentElement.contains(e.relatedTarget)) clearDrop();
+  });
+  document.addEventListener('drop', async (e) => {
+    const projectDrag = [...e.dataTransfer.types].includes(PROJECT_MIME);
+    const t = dropTargetFor(e.target, projectDrag);
+    const after = !!dropEl && dropEl.classList.contains('drop-after');
+    clearDrop();
+    e.preventDefault();
+    if (!t) return;
+    if (t.kind === 'reorder') { await moveProject(dragProject, t.path, after); return; }
+    const paths = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
+    if (paths.length) await dropPaths(t, paths, e.ctrlKey);
+  });
+}
+
 function bindHome() {
   const view = $('#view');
   view.addEventListener('click', (e) => {
     if (S.mode !== 'home') return;
+    const act = e.target.closest('[data-pj-act]');
+    if (act) {
+      const p = act.dataset.path;
+      if (act.dataset.pjAct === 'code') openInCode(p);
+      else if (act.dataset.pjAct === 'explorer') api.openFolder(p);
+      else if (act.dataset.pjAct === 'copy') { navigator.clipboard.writeText(p).catch(() => {}); toast('Caminho copiado'); }
+      else { const r = act.getBoundingClientRect(); projectMenu(p, r.left, r.bottom + 4); }
+      return;
+    }
     const t = e.target.closest('[data-open-project], [data-home-source], [data-home-topic], [data-home-recent], [data-home-allrecent], [data-add-project], [data-new-topic]');
     if (!t) return;
     if (t.dataset.openProject) enterFolder(t.dataset.openProject);
@@ -2352,6 +2601,8 @@ function bindHome() {
   });
   view.addEventListener('contextmenu', (e) => {
     if (S.mode !== 'home') return;
+    const tile = e.target.closest('.pj-tile[data-project]');
+    if (tile) { e.preventDefault(); projectMenu(tile.dataset.project, e.clientX, e.clientY); return; }
     const t = e.target.closest('[data-open-project], [data-home-recent], [data-home-topic]');
     if (!t) return;
     e.preventDefault();
@@ -2408,6 +2659,8 @@ function renderSettings() {
         <div class="set-head">${icon('pastas')}<div class="t"><strong>Pastas na Gaveta</strong><span>A Gaveta mostra o que está dentro delas. Nada é movido.</span></div><button class="btn" data-set-act="add">${icon('plus')}Adicionar pasta</button></div>
         ${sources ? `<div class="set-list">${sources}</div>` : ''}
       </div>
+      ${IS_WIN && S.canUpdate ? settingsCard('reveal', 'Abrir pastas com a Gaveta', 'Quando um programa ou o Explorador mandar abrir uma pasta, ela abre aqui numa aba nova. A janela “Salvar como” dos programas continua sendo a do Windows.',
+        segmented('defaultapp', S.defaultApp ? 'on' : 'off', [['off', 'Desligado'], ['on', 'Ligado']])) : ''}
 
       <h3 class="set-title">Atualizações</h3>
       ${settingsCard('refresh', `Gaveta ${esc(S.version || '')}`, updateStatusText(), updateBtn)}
@@ -2424,6 +2677,12 @@ async function settingsAction(btn) {
     const g = { ...(S.glass || { material: 'off', level: 2 }) };
     if (btn.dataset.set === 'icons') { setIconLevel(Number(btn.dataset.value)); return; }
     if (btn.dataset.set === 'theme') { S.theme = await api.setTheme(btn.dataset.value); renderSettings(); return; }
+    if (btn.dataset.set === 'defaultapp') {
+      S.defaultApp = await api.setDefaultApp(btn.dataset.value === 'on');
+      renderSettings();
+      toast(S.defaultApp ? 'Pastas vão abrir na Gaveta' : 'Pastas voltam a abrir no Explorador');
+      return;
+    }
     if (btn.dataset.set === 'material') g.material = btn.dataset.value;
     else g.level = Number(btn.dataset.value);
     applyGlass(await api.setGlass(g));
@@ -2488,6 +2747,7 @@ async function init() {
   S.theme = st.theme || 'system';
   S.topics = st.topics || [];
   S.projectPaths = st.projects || [];
+  S.projectColors = st.projectColors || {};
   S.tile = ICON_LEVELS.some((l) => l.tile === store.get('tile', 100)) ? store.get('tile', 100) : 100;
   applyTile();
   S.version = st.version;
@@ -2513,6 +2773,7 @@ async function init() {
   bindZoom();
   bindEvents();
   bindHome();
+  bindDragDrop();
   renderAll();
   if (S.projectPaths.length && S.mode !== 'home') loadProjects();
   api.onChanged(queueRefresh);
@@ -2527,7 +2788,11 @@ async function init() {
     }
   });
   await refresh();
+  const startDir = await api.startFolder();
+  if (startDir) S.tabs[S.activeTab] = blankTab({ mode: 'browse', folder: startDir, source: rootOf(startDir) });
   await applyLocation(S.tabs[S.activeTab], true);
+  api.onOpenFolder((dir) => newTab({ folder: dir, source: rootOf(dir) }));
+  if (IS_WIN && S.canUpdate) api.getDefaultApp().then((on) => { S.defaultApp = on; if (S.mode === 'settings') renderSettings(); });
   $('#scroller').focus();
   if (!store.get('welcomed', false)) setTimeout(() => showWelcome(), 300);
   else if (S.canUpdate && store.get('lastVersion', null) !== S.version) setTimeout(showWhatsNew, 300);
@@ -2574,6 +2839,8 @@ async function applyLocation(loc, restore = false) {
   S.anchor = restore ? loc.anchor || null : null;
   closeQuicklook();
   if (S.folder) {
+    if (!rootOf(S.folder)) await api.allowPath(S.folder);
+    pushHistory(S.folder);
     const res = await api.scanFolder(S.folder);
     if (!res.ok) {
       toast('Não deu para abrir essa pasta', true);
@@ -2634,7 +2901,8 @@ function parentLocation() {
     if (isProjectsRoot(S.folder)) return { mode: 'home' };
     const parent = dirName(S.folder);
     if (root && isProjectsRoot(root) && (sameSource(parent, root) || parent.length <= root.length)) return { ...PLACE, folder: root, source: root };
-    if (!root || sameSource(parent, root) || parent.length < root.length) return { ...PLACE, source: root };
+    if (!root) return parent && parent !== S.folder && parent.length < S.folder.length ? { ...PLACE, folder: parent } : { mode: 'home' };
+    if (sameSource(parent, root) || parent.length < root.length) return { ...PLACE, source: root };
     return { ...PLACE, folder: parent, source: root };
   }
   if (S.mode === 'browse' && S.cat !== 'tudo') return { ...snapshot(), cat: 'tudo' };
@@ -2650,7 +2918,116 @@ function enterFolder(path) {
   navigate({ ...PLACE, folder: path, source: rootOf(path) });
 }
 
+function currentPath() {
+  if (S.mode !== 'browse') return '';
+  return S.folder || (S.topic || S.recent ? '' : S.source || '');
+}
+
+function pushHistory(dir) {
+  const list = (store.get('history', []) || []).filter((p) => p.toLowerCase() !== dir.toLowerCase());
+  list.unshift(dir);
+  store.set('history', list.slice(0, 20));
+}
+
+function editAddress() {
+  const el = $('#address');
+  if (el.querySelector('.addr-input')) { el.querySelector('.addr-input').select(); return; }
+  closeFlyout();
+  const start = currentPath() || placeTitle(S);
+  el.classList.add('editing');
+  el.innerHTML = `<input class="addr-input" spellcheck="false" aria-label="Endereço" aria-autocomplete="list" value="${esc(start)}">`;
+  const input = el.querySelector('input');
+  const box = document.createElement('div');
+  box.className = 'addr-suggest';
+  box.setAttribute('role', 'listbox');
+  document.body.appendChild(box);
+  const place = () => {
+    const r = el.getBoundingClientRect();
+    box.style.left = `${r.left}px`;
+    box.style.top = `${r.bottom + 4}px`;
+    box.style.width = `${r.width}px`;
+  };
+  place();
+
+  let options = [];
+  let active = -1;
+  let seq = 0;
+  let closed = false;
+  const paint = () => {
+    box.hidden = !options.length;
+    box.innerHTML = options.map((p, i) => `<div class="as-item ${i === active ? 'on' : ''}" role="option" data-i="${i}">${icon('pastas')}<span>${esc(p)}</span></div>`).join('');
+  };
+  const update = async () => {
+    const v = input.value.trim();
+    const mine = ++seq;
+    const history = store.get('history', []) || [];
+    let list;
+    if (!v || v === start) list = history.slice(0, 10);
+    else {
+      const lower = v.toLowerCase();
+      const fromHistory = history.filter((p) => p.toLowerCase().includes(lower));
+      const looksPath = /^([a-z]:|[\\/~%])/i.test(v);
+      const completions = looksPath ? await api.completePath(v) : [];
+      if (mine !== seq || closed) return;
+      list = [...new Set([...completions, ...fromHistory])].slice(0, 10);
+    }
+    options = list;
+    active = -1;
+    paint();
+  };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    box.remove();
+    el.classList.remove('editing');
+    renderNav();
+  };
+  const go = async (value) => {
+    const v = value.trim();
+    if (!v || v === start) { close(); $('#scroller').focus(); return; }
+    const res = await api.resolvePath(v);
+    if (res.error) { toast('Não encontrei esse endereço', true); input.focus(); input.select(); return; }
+    close();
+    await navigate({ ...PLACE, folder: res.dir, source: rootOf(res.dir) });
+    if (res.file) {
+      const it = S.byPath.get(res.file);
+      if (it) { selectOnly(it.path); renderSelection(); ensureVisible(it.path); }
+    }
+    $('#scroller').focus();
+  };
+
+  input.addEventListener('input', update);
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); close(); $('#scroller').focus(); }
+    else if (e.key === 'Enter') { e.preventDefault(); go(active >= 0 ? options[active] : input.value); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!options.length) return;
+      e.preventDefault();
+      active = (active + (e.key === 'ArrowDown' ? 1 : -1) + options.length + 1) % (options.length + 1) - 0;
+      if (active === options.length) active = -1;
+      paint();
+      if (active >= 0) input.value = options[active];
+    } else if (e.key === 'Tab' && options.length) {
+      e.preventDefault();
+      input.value = options[Math.max(0, active)] + S.sep;
+      update();
+    }
+  });
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) close(); }, 120));
+  box.addEventListener('mousedown', (e) => {
+    const it = e.target.closest('[data-i]');
+    if (!it) return;
+    e.preventDefault();
+    go(options[+it.dataset.i]);
+  });
+  input.focus();
+  input.select();
+  update();
+}
+
 function renderNav() {
+  if ($('#address').classList.contains('editing')) return;
   $('#nav-back').disabled = !S.back.length;
   $('#nav-fwd').disabled = !S.fwd.length;
   $('#nav-up').disabled = !parentLocation();
@@ -2677,6 +3054,15 @@ function renderNav() {
         add(part, { ...PLACE, source: root, folder: acc });
       }
     }
+  } else if (S.folder) {
+    const chain = [];
+    for (let p = S.folder; ; ) {
+      chain.unshift(p);
+      const up = dirName(p);
+      if (up === p || up.length >= p.length) break;
+      p = up;
+    }
+    for (const p of chain) add(baseName(p) || p.replace(/[\\/]+$/, '') || p, { ...PLACE, folder: p });
   } else add('Tudo', { ...PLACE });
   if (S.mode === 'browse' && S.cat !== 'tudo') add(catLabel(S.cat), snapshot());
   crumbs.push(`<span class="chev">${icon('chevronRight')}</span>`);
@@ -2809,8 +3195,19 @@ function bindChrome() {
   $('#nav-settings').onclick = openSettings;
 
   $('#address').addEventListener('click', (e) => {
+    if (e.target.closest('.addr-input')) return;
     const c = e.target.closest('[data-crumb]');
     if (c) navigate(JSON.parse(c.dataset.crumb));
+    else editAddress();
+  });
+  $('#address').addEventListener('contextmenu', (e) => {
+    if (e.target.closest('.addr-input')) return;
+    e.preventDefault();
+    const p = currentPath();
+    openFlyout([
+      { label: 'Copiar endereço', icon: 'copy', disabled: !p, run: () => { navigator.clipboard.writeText(p).catch(() => {}); toast('Endereço copiado'); } },
+      { label: 'Editar endereço', icon: 'rename', key: 'Ctrl+L', run: () => editAddress() }
+    ], { x: e.clientX, y: e.clientY });
   });
 
   const tabs = $('#tabs');

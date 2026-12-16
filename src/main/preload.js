@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const listen = (channel) => (fn) => {
   const handler = (_e, payload) => fn(payload);
@@ -22,6 +22,17 @@ contextBridge.exposeInMainWorld('gaveta', {
   clipGet: () => ipcRenderer.invoke('fs:clipGet'),
   openWith: (p) => ipcRenderer.invoke('fs:openWith', p),
   props: (paths) => ipcRenderer.invoke('fs:props', paths),
+  resolvePath: (input) => ipcRenderer.invoke('nav:resolve', input),
+  completePath: (input) => ipcRenderer.invoke('nav:complete', input),
+  allowPath: (dir) => ipcRenderer.invoke('nav:allow', dir),
+  compress: (paths) => ipcRenderer.invoke('fs:compress', paths),
+  extract: (p) => ipcRenderer.invoke('fs:extract', p),
+  duplicate: (paths) => ipcRenderer.invoke('fs:duplicate', paths),
+  getDefaultApp: () => ipcRenderer.invoke('defaultApp:get'),
+  setDefaultApp: (on) => ipcRenderer.invoke('defaultApp:set', on),
+  startFolder: () => ipcRenderer.invoke('startFolder'),
+  onOpenFolder: (cb) => ipcRenderer.on('open-folder', (_e, dir) => cb(dir)),
+  pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
   topicCreate: (name, paths) => ipcRenderer.invoke('topics:create', name, paths),
   topicUpdate: (id, patch) => ipcRenderer.invoke('topics:update', id, patch),
   topicDelete: (id) => ipcRenderer.invoke('topics:delete', id),
@@ -31,6 +42,9 @@ contextBridge.exposeInMainWorld('gaveta', {
   projects: () => ipcRenderer.invoke('projects:list'),
   addProject: () => ipcRenderer.invoke('projects:add'),
   removeProject: (p) => ipcRenderer.invoke('projects:remove', p),
+  projectColor: (p, color) => ipcRenderer.invoke('projects:color', p, color),
+  reorderProjects: (order) => ipcRenderer.invoke('projects:reorder', order),
+  openCode: (p) => ipcRenderer.invoke('openCode', p),
   copyPaths: (paths) => ipcRenderer.invoke('copyPaths', paths),
   addSources: () => ipcRenderer.invoke('sources:add'),
   addDownloads: () => ipcRenderer.invoke('sources:downloads'),
