@@ -1,4 +1,7 @@
 const NOVIDADES = {
+  '1.5.1': [
+    'O app abre direto no Início, sem piscar outra tela antes'
+  ],
   '1.5.0': [
     'Clique no endereço para copiar ou digitar um caminho (Ctrl+L), com sugestões de pastas',
     'Compactar em .zip e extrair zip, mcaddon, mcpack, rar e 7z pelo clique direito',

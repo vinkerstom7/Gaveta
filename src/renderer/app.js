@@ -44,7 +44,8 @@ const S = {
   cats: [],
   groups: [],
   catById: new Map(),
-  mode: 'browse',
+  mode: 'home',
+  booting: true,
   folder: null,
   folderItems: [],
   tabs: [],
@@ -533,6 +534,13 @@ function renderListHead() {
 
 function renderView() {
   const view = $('#view');
+  if (S.booting) {
+    document.body.classList.toggle('home-mode', S.mode === 'home');
+    tileCache = new Map();
+    elByPath = new Map();
+    view.innerHTML = '';
+    return;
+  }
   if (S.mode === 'cleanup') { tileCache = new Map(); elByPath = new Map(); renderListHead(); renderCleanup(); return; }
   if (S.mode === 'settings') { tileCache = new Map(); elByPath = new Map(); renderListHead(); renderSettings(); return; }
   document.body.classList.toggle('home-mode', S.mode === 'home');
@@ -2105,10 +2113,14 @@ async function removeProject(p) {
   await loadProjects();
 }
 
-async function loadProjects() {
+let projectsAt = 0;
+
+async function loadProjects(force = true) {
+  if (!force && Date.now() - projectsAt < 5000) return;
+  projectsAt = Date.now();
   S.projects = S.projectPaths.length ? await api.projects() : [];
   renderSidebar();
-  if (S.mode === 'home') renderHome();
+  if (S.mode === 'home' && !S.booting) renderHome();
 }
 
 async function addDownloads() {
@@ -2769,13 +2781,18 @@ async function init() {
   if (st.freshInstall) { store.set('welcomed', false); store.set('lastVersion', null); }
   renderChrome();
   restoreTabs();
+  const startDir = await api.startFolder();
+  if (startDir) S.tabs[S.activeTab] = blankTab({ mode: 'browse', folder: startDir, source: rootOf(startDir) });
+  const first = S.tabs[S.activeTab];
+  S.mode = first.mode;
+  S.folder = first.folder;
+  S.source = first.source;
   bindChrome();
   bindZoom();
   bindEvents();
   bindHome();
   bindDragDrop();
   renderAll();
-  if (S.projectPaths.length && S.mode !== 'home') loadProjects();
   api.onChanged(queueRefresh);
   api.onTheme((t) => applyAccent(t.accent));
   api.onDuplicatesProgress(({ done, total }) => {
@@ -2787,9 +2804,8 @@ async function init() {
       if (label) label.textContent = `Comparando arquivos… ${nf.format(done)} de ${nf.format(total)}`;
     }
   });
-  await refresh();
-  const startDir = await api.startFolder();
-  if (startDir) S.tabs[S.activeTab] = blankTab({ mode: 'browse', folder: startDir, source: rootOf(startDir) });
+  await Promise.all([refresh(), loadProjects()]);
+  S.booting = false;
   await applyLocation(S.tabs[S.activeTab], true);
   api.onOpenFolder((dir) => newTab({ folder: dir, source: rootOf(dir) }));
   if (IS_WIN && S.canUpdate) api.getDefaultApp().then((on) => { S.defaultApp = on; if (S.mode === 'settings') renderSettings(); });
@@ -2827,7 +2843,7 @@ async function applyLocation(loc, restore = false) {
   S.topic = !S.folder && !placeless && loc.topic && topicById(loc.topic) ? loc.topic : null;
   S.recent = !S.folder && !S.topic && !placeless && !!loc.recent;
   if (placeless) S.cat = 'tudo';
-  if (S.mode === 'home') loadProjects();
+  if (S.mode === 'home') loadProjects(false);
   S.month = restore ? loc.month || 'all' : 'all';
   S.size = restore ? loc.size || 'all' : 'all';
   if (restore) {
