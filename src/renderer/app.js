@@ -72,6 +72,7 @@ const S = {
   focus: null,
   visible: [],
   legacy: null,
+  confirmTrash: store.get('confirmTrash', true) !== false,
   sep: '\\',
   loaded: false,
   clip: null,
@@ -124,11 +125,12 @@ function sameSource(a, b) { return a.toLowerCase() === b.toLowerCase(); }
 function catLabel(id) { return S.catById.get(id)?.label || 'Outros'; }
 const DPR = Math.min(2, window.devicePixelRatio || 1);
 function tileThumb() { return Math.min(512, Math.ceil(((S.tile || 100) * DPR) / 32) * 32); }
-function thumbUrl(p, size = tileThumb()) { return 'gaveta://thumb/?s=' + size + '&p=' + encodeURIComponent(p); }
-function fileUrl(p) { return 'gaveta://file/?p=' + encodeURIComponent(p); }
+function stamp(item) { return '&v=' + Math.round(item.modified || 0).toString(36) + (item.size || 0).toString(36); }
+function thumbUrl(item, size = tileThumb()) { return 'gaveta://thumb/?s=' + size + '&p=' + encodeURIComponent(item.path) + stamp(item); }
+function fileUrl(item) { return 'gaveta://file/?p=' + encodeURIComponent(item.path) + stamp(item); }
 const DIRECT_MAX = 300 * 1024;
 function isDirect(item) { return item.preview === 'image' && item.size > 0 && item.size <= DIRECT_MAX; }
-function tileSrc(item, size) { return isDirect(item) ? fileUrl(item.path) : thumbUrl(item.path, size); }
+function tileSrc(item, size) { return isDirect(item) ? fileUrl(item) : thumbUrl(item, size); }
 function placeholder(cat) { return `<span class="ph" style="color:var(--c-${cat})">${icon(cat)}</span>`; }
 
 function rootItems() {
@@ -181,6 +183,7 @@ const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base'
 function compare(a, b) {
   const s = SORTS[S.sort];
   const byName = collator.compare(a.name, b.name);
+  if (a.dir !== b.dir && (s.key === 'name' || s.key === 'type')) return a.dir ? -1 : 1;
   let r;
   if (s.key === 'date') r = (a.date - b.date) * s.dir;
   else if (s.key === 'size') r = (a.size - b.size) * s.dir;
@@ -226,39 +229,68 @@ function selectedItems() {
 }
 
 let lastSig = null;
-async function refresh(fromWatch = false) {
-  const scroller = $('#scroller');
-  const top = scroller.scrollTop;
-  const [fresh, folder] = await Promise.all([api.scan(fromWatch && S.loaded), S.folder ? api.scanFolder(S.folder) : S.topic ? api.topicItems(S.topic) : null]);
-  if (fresh.unchanged && !folder) return;
-  const result = fresh.unchanged ? { items: S.items, sources: [...S.sourceInfo.values()] } : fresh;
-  const sig = [...result.items, ...(folder && folder.ok ? folder.items : [])]
-    .map((i) => i.path + '|' + i.size + '|' + i.modified).join('\n') + '#' + (folder ? folder.ok : '') + '#' + result.sources.map((x) => x.ok).join();
-  S.sourceInfo = new Map(result.sources.map((s) => [s.path.toLowerCase(), s]));
-  if (S.loaded && sig === lastSig) return;
-  lastSig = sig;
-  S.items = result.items;
-  if (folder && !folder.ok) {
-    if (S.topic) S.topic = null;
-    else {
-      toast('A pasta não existe mais', true);
-      S.folder = null;
-      api.unwatchFolder();
-    }
-    S.folderItems = [];
-  } else {
-    S.folderItems = folder ? folder.items : [];
-  }
+let navSeq = 0;
+let navigating = false;
+
+function takeScan(fresh) {
+  if (fresh.unchanged) return;
+  S.items = fresh.items;
+  S.sourceInfo = new Map(fresh.sources.map((x) => [x.path.toLowerCase(), x]));
+  S.loaded = true;
+}
+
+function rebuildIndex() {
   S.byPath = new Map([...S.items, ...S.folderItems].map((i) => [i.path, i]));
   for (const p of [...S.selected]) if (!S.byPath.has(p)) S.selected.delete(p);
   for (const p of [...S.clean.selected]) if (!S.byPath.has(p)) S.clean.selected.delete(p);
   if (S.focus && !S.byPath.has(S.focus)) S.focus = null;
-  if (S.clean.dupes) {
-    S.clean.dupes = S.clean.dupes.map((g) => g.filter((p) => S.byPath.has(p))).filter((g) => g.length > 1);
+  if (S.clean.dupes) S.clean.dupes = S.clean.dupes.map((g) => g.filter((p) => S.byPath.has(p))).filter((g) => g.length > 1);
+}
+
+async function refresh(fromWatch = false) {
+  const seq = navSeq;
+  const scroller = $('#scroller');
+  const [fresh, folder] = await Promise.all([api.scan(fromWatch && S.loaded), S.folder ? api.scanFolder(S.folder) : S.topic ? api.topicItems(S.topic) : null]);
+  if (seq !== navSeq) {
+    if (fresh.unchanged) return;
+    takeScan(fresh);
+    lastSig = null;
+    if (!navigating) { rebuildIndex(); renderAll(); }
+    return;
   }
-  S.loaded = true;
+  if (fresh.unchanged && !folder) return;
+  const items = fresh.unchanged ? S.items : fresh.items;
+  const sources = fresh.unchanged ? [...S.sourceInfo.values()] : fresh.sources;
+  if (folder && folder.topics) S.topics = folder.topics;
+  const sig = [...items, ...(folder && folder.ok ? folder.items : [])]
+    .map((i) => i.path + '|' + i.size + '|' + i.modified).join('\n') + '#' + (folder ? folder.ok : '') + '#' + sources.map((x) => x.ok).join();
+  if (S.loaded && sig === lastSig) return;
+  lastSig = sig;
+  takeScan(fresh);
+  if (folder && !folder.ok) {
+    if (S.folder) { await leaveMissing(); return; }
+    S.topic = null;
+    S.folderItems = [];
+  } else S.folderItems = folder ? folder.items : [];
+  rebuildIndex();
+  const top = scroller.scrollTop;
   renderAll();
   scroller.scrollTop = top;
+}
+
+async function leaveMissing() {
+  const gone = S.folder;
+  toast(`${baseName(gone)} não existe mais`, true);
+  let p = dirName(gone);
+  for (let i = 0; i < 6 && p && p.length > 3; i++) {
+    const r = rootOf(p);
+    const loc = r && sameSource(r, p) && !isProjectsRoot(p) ? { ...PLACE, source: p } : { ...PLACE, folder: p, source: r };
+    if (await applyLocation(loc, { quiet: true }) !== false) return;
+    const up = dirName(p);
+    if (up === p) break;
+    p = up;
+  }
+  await applyLocation({ ...PLACE, mode: 'home' });
 }
 
 let refreshTimer = null;
@@ -309,13 +341,15 @@ function sidebarSection(id, title, addAttr, addTitle, body) {
     <div class="nav-group ${open ? '' : 'closed'}">
       <div class="nav-head">
         <button class="nav-toggle" data-toggle="${id}" aria-expanded="${open}">${icon('chevron', 'tg')}<span>${esc(title)}</span></button>
-        <button class="nav-add" ${addAttr} title="${esc(addTitle)}" aria-label="${esc(addTitle)}">${icon('plus')}</button>
+        ${addAttr ? `<button class="nav-add" ${addAttr} title="${esc(addTitle)}" aria-label="${esc(addTitle)}">${icon('plus')}</button>` : ''}
       </div>
       <div class="nav-body">${body}</div>
     </div>`;
 }
 
+let sideHtml = '';
 function renderSidebar() {
+  const at = sideActive();
   const weekAgo = Date.now() - 7 * DAY;
   let recent = 0;
   for (const i of S.items) if (i.date >= weekAgo) recent++;
@@ -336,24 +370,26 @@ function renderSidebar() {
   const sources = S.sources.map((src) => {
     const info = S.sourceInfo.get(src.toLowerCase());
     const broken = info && !info.ok;
-    const active = S.mode === 'browse' && !S.topic && !S.recent && S.source && sameSource(S.source, src) && !isProjectsRoot(S.source);
+    const here = activeIn(at, 'source', src);
     return `
-      <button class="nav-item ${active ? 'active' : ''} ${broken ? 'warn' : ''}" data-source="${esc(src)}" title="${esc(broken ? src + ' (pasta não encontrada)' : src)}">
+      <button class="nav-item ${here(src) ? 'active' : ''} ${broken ? 'warn' : ''}" data-source="${esc(src)}" title="${esc(broken ? src + ' (pasta não encontrada)' : src)}">
+        ${broken ? '' : twist(src)}
         <span class="glyph" style="color:var(--c-pastas)">${icon(broken ? 'warning' : 'pastas')}</span>
         <span class="label">${esc(baseName(src))}</span>
         <span class="remove" data-remove="${esc(src)}" title="Tirar da Gaveta">${icon('close')}</span>
         <span class="count">${info && info.ok ? nf.format(info.count) : ''}</span>
-      </button>`;
+      </button>${broken ? '' : treeRows(src, 1, here)}`;
   }).join('') || `<button class="nav-item hint" data-add><span class="glyph">${icon('plus')}</span><span class="label">Adicionar pasta</span></button>`;
   html += sidebarSection('pastas', 'Pastas', 'data-add', 'Adicionar pasta', sources);
 
   const projects = S.projectPaths.map((p) => {
-    const active = S.folder && (sameSource(S.folder, p) || S.folder.toLowerCase().startsWith(p.toLowerCase() + S.sep));
+    const here = activeIn(at, 'project', p);
     return `
-      <button class="nav-item ${active ? 'active' : ''}" data-project="${esc(p)}" title="${esc(p)}" draggable="true">
+      <button class="nav-item ${here(p) ? 'active' : ''}" data-project="${esc(p)}" title="${esc(p)}" draggable="true">
+        ${twist(p)}
         <span class="glyph">${drawerIcon('sm', projectColor(p))}</span>
         <span class="label">${esc(baseName(p))}</span>
-      </button>`;
+      </button>${treeRows(p, 1, here)}`;
   }).join('') || `<button class="nav-item hint" data-add-project><span class="glyph">${icon('plus')}</span><span class="label">Adicionar projeto</span></button>`;
   html += sidebarSection('projetos', 'Projetos', 'data-add-project', 'Adicionar projeto', projects);
 
@@ -364,8 +400,11 @@ function renderSidebar() {
       <span class="count">${nf.format(t.count)}</span>
     </button>`).join('') || `<button class="nav-item hint" data-new-topic><span class="glyph">${icon('plus')}</span><span class="label">Criar um tópico</span></button>`;
   html += sidebarSection('topicos', 'Tópicos', 'data-new-topic', 'Novo tópico', topics);
+  if (Tree.drives.length) html += sidebarSection('pc', 'Este PC', '', '', Tree.drives.map((d) => driveRow(d, activeIn(at, 'drive', d.path))).join(''));
 
-  $('#sidebar').innerHTML = html;
+  if (html === sideHtml) return;
+  sideHtml = html;
+  keepSideFocus(() => { $('#sidebar').innerHTML = html; });
 }
 
 function renderBanner() {
@@ -406,7 +445,7 @@ function placeTitle(t) {
   if (t.mode === 'home') return 'Início';
   if (t.mode === 'cleanup') return 'Limpeza';
   if (t.mode === 'settings') return 'Configurações';
-  if (t.folder) return baseName(t.folder);
+  if (t.folder) return folderName(t.folder);
   if (t.topic) return (topicById(t.topic) || { name: 'Tópico' }).name;
   if (t.recent) return 'Recentes';
   if (t.source) return baseName(t.source);
@@ -534,8 +573,8 @@ function renderListHead() {
 
 function renderView() {
   const view = $('#view');
+  document.body.classList.toggle('home-mode', S.mode === 'home');
   if (S.booting) {
-    document.body.classList.toggle('home-mode', S.mode === 'home');
     tileCache = new Map();
     elByPath = new Map();
     view.innerHTML = '';
@@ -543,12 +582,11 @@ function renderView() {
   }
   if (S.mode === 'cleanup') { tileCache = new Map(); elByPath = new Map(); renderListHead(); renderCleanup(); return; }
   if (S.mode === 'settings') { tileCache = new Map(); elByPath = new Map(); renderListHead(); renderSettings(); return; }
-  document.body.classList.toggle('home-mode', S.mode === 'home');
   if (S.mode === 'home') { tileCache = new Map(); elByPath = new Map(); renderListHead(); renderHome(); return; }
 
   if (!S.loaded) { setViewHtml(''); return; }
 
-  if (!S.sources.length) {
+  if (!S.sources.length && !S.folder && !S.topic) {
     setViewHtml(emptyState('pastas', 'Escolha o que organizar', 'Diga quais pastas a Gaveta deve mostrar. Seus arquivos não saem do lugar.',
       `<div class="empty-actions"><button class="btn accent" data-add-downloads>${icon('download')}Usar Downloads</button><button class="btn" data-add>${icon('plus')}Escolher pasta</button></div>`));
     return;
@@ -661,12 +699,12 @@ function renderInspector() {
 }
 
 function previewHtml(item, big) {
-  if (item.preview === 'image' && (big || item.size <= 1.5 * MB)) return `<img src="${fileUrl(item.path)}" alt="" draggable="false" decoding="async">`;
-  if (item.preview === 'image') return `<img src="${thumbUrl(item.path, 512)}" alt="" draggable="false" decoding="async">`;
-  if (item.preview === 'video') return `<video src="${fileUrl(item.path)}" controls ${big ? 'autoplay' : 'muted'} preload="metadata"></video>`;
-  const audio = item.preview === 'audio' ? `<audio src="${fileUrl(item.path)}" controls preload="none" style="position:absolute;bottom:12px"></audio>` : '';
+  if (item.preview === 'image' && (big || item.size <= 1.5 * MB)) return `<img src="${fileUrl(item)}" alt="" draggable="false" decoding="async">`;
+  if (item.preview === 'image') return `<img src="${thumbUrl(item, 512)}" alt="" draggable="false" decoding="async">`;
+  if (item.preview === 'video') return `<video src="${fileUrl(item)}" controls ${big ? 'autoplay' : 'muted'} preload="metadata"></video>`;
+  const audio = item.preview === 'audio' ? `<audio src="${fileUrl(item)}" controls preload="none" style="position:absolute;bottom:12px"></audio>` : '';
   const photo = item.cat === 'imagens';
-  return `<img src="${thumbUrl(item.path, 384)}" class="${photo ? '' : 'icon-only'}" alt="" draggable="false" data-fallback>${big ? '' : placeholder(item.cat)}${audio}`;
+  return `<img src="${thumbUrl(item, 384)}" class="${photo ? '' : 'icon-only'}" alt="" draggable="false" data-fallback>${big ? '' : placeholder(item.cat)}${audio}`;
 }
 
 function inspectorSingle(item) {
@@ -705,7 +743,7 @@ function inspectorMulti(sel) {
     const rot = arr.length === 1 ? 0 : (idx - (arr.length - 1) / 2) * 6;
     const shift = arr.length === 1 ? 0 : (idx - (arr.length - 1) / 2) * 24;
     return `<div class="card" style="transform:translate(calc(-50% + ${shift}px), -50%) rotate(${rot}deg);z-index:${idx}">
-      <img src="${thumbUrl(item.path)}" alt="" draggable="false">${placeholder(item.cat)}</div>`;
+      <img src="${thumbUrl(item)}" alt="" draggable="false">${placeholder(item.cat)}</div>`;
   }).join('');
   return `
     <div class="insp">
@@ -814,7 +852,7 @@ function cRow(item, tag = '') {
   return `
     <label class="c-row" data-path="${esc(item.path)}">
       <input type="checkbox" class="cb" data-clean="${esc(item.path)}" ${checked ? 'checked' : ''}>
-      <span class="mini"><img data-src="${thumbUrl(item.path, 64)}" alt="" draggable="false">${placeholder(item.cat)}</span>
+      <span class="mini"><img data-src="${thumbUrl(item, 64)}" alt="" draggable="false">${placeholder(item.cat)}</span>
       <span style="min-width:0"><div class="nm" title="${esc(item.name)}">${esc(item.name)}</div>
         <div class="sm">${fmtWhen(item.date)} · ${esc(baseName(item.source))}</div></span>
       <span class="tag">${tag || fmtSize(item.size)}</span>
@@ -1037,32 +1075,16 @@ function bindMarquee() {
 async function openItems(items) {
   if (!items.length) return;
   if (items.length === 1 && items[0].dir) { enterFolder(items[0].path); return; }
-  const res = await api.open(items.slice(0, 12).filter((i) => !i.dir).map((i) => i.path));
+  const files = items.slice(0, 12).filter((i) => !i.dir);
+  for (const d of items.slice(0, 12).filter((i) => i.dir)) newTab({ folder: d.path });
+  if (!files.length) return;
+  const res = await api.open(files.map((i) => i.path));
   if (res.errors.length) toast('Não deu para abrir: nenhum programa associado a esse tipo', true);
 }
 
 async function copyPaths(items) {
   const n = await api.copyPaths(items.map((i) => i.path));
   if (n) toast(n === 1 ? 'Caminho copiado' : `${nf.format(n)} caminhos copiados`);
-}
-
-async function trashItems(items, after) {
-  if (!items.length) return;
-  const names = items.slice(0, 3).map((i) => '• ' + i.name).join('\n') + (items.length > 3 ? `\n• e mais ${nf.format(items.length - 3)}` : '');
-  const size = items.reduce((n, i) => n + i.size, 0);
-  const ok = await confirmModal({
-    title: items.length === 1 ? 'Mover para a Lixeira?' : `Mover ${nf.format(items.length)} itens para a Lixeira?`,
-    body: `${names}\n\n${size ? fmtSize(size) + ' · ' : ''}Dá para recuperar pela Lixeira.`,
-    confirm: 'Mover para a Lixeira',
-    danger: true
-  });
-  if (!ok) return;
-  const res = await api.trash(items.map((i) => i.path));
-  for (const p of res.ok) { S.selected.delete(p); S.clean.selected.delete(p); }
-  if (res.ok.length) toast(res.ok.length === 1 ? 'Movido para a Lixeira' : `${nf.format(res.ok.length)} itens movidos para a Lixeira`);
-  if (res.failed.length) toast(`${plural(res.failed.length, 'item não pôde', 'itens não puderam')} ser movido${res.failed.length === 1 ? '' : 's'} (em uso?)`, true);
-  if (after) after();
-  await refresh();
 }
 
 function confirmModal({ title, body, confirm, danger }) {
@@ -1108,28 +1130,40 @@ function dismissToast(el) {
   setTimeout(() => el.remove(), 220);
 }
 
-function toast(text, error = false) {
+function toast(text, error = false, action = null) {
   const el = document.createElement('div');
-  const busy = !error && text.endsWith('…');
-  el.className = 'toast' + (error ? ' err' : '') + (busy ? ' busy' : '');
-  el.innerHTML = `<span class="badge-ico">${busy ? '<span class="spin"></span>' : icon(error ? 'close' : 'check')}</span><span>${esc(text)}</span>`;
-  $('#toasts').appendChild(el);
-  if (!busy) setTimeout(() => dismissToast(el), error ? 5000 : 3000);
+  el.className = 'toast' + (error ? ' err' : '');
+  el.setAttribute('role', error ? 'alert' : 'status');
+  el.innerHTML = `<span class="badge-ico">${icon(error ? 'close' : 'check')}</span><span class="tx">${esc(text)}</span>${action ? `<button class="t-act">${esc(action.label)}</button>` : ''}`;
+  const root = $('#toasts');
+  root.appendChild(el);
+  while (root.children.length > 4) root.firstChild.remove();
+  let timer = null;
+  const arm = (ms) => { clearTimeout(timer); timer = setTimeout(() => dismissToast(el), ms); };
+  arm(action ? 7000 : error ? 6000 : 3000);
+  if (action) {
+    el.addEventListener('mouseenter', () => clearTimeout(timer));
+    el.addEventListener('mouseleave', () => arm(3000));
+    el.querySelector('.t-act').onclick = () => { dismissToast(el); action.run(); };
+  }
   return el;
 }
 
 let flyoutItems = [];
+let flyoutAnchor = null;
+let flyoutSkip = null;
 function openFlyout(items, { x, y, anchor, alignRight } = {}) {
   const el = $('#flyout');
   flyoutItems = items;
+  flyoutAnchor = anchor || null;
   el.innerHTML = items.map((it, idx) => {
     if (it.sep) return '<div class="fl-sep"></div>';
     if (it.head) return `<div class="fl-head">${esc(it.head)}</div>`;
     const lead = it.radio != null ? (it.radio ? '<span class="radio"></span>' : '')
       : it.check != null ? (it.check ? icon('check') : '')
-      : it.icon ? icon(it.icon) : '';
-    return `<button class="fl-item ${it.danger ? 'danger' : ''}" data-fl="${idx}" ${it.disabled ? 'disabled' : ''}>
-      <span class="lead">${lead}</span><span class="lbl">${esc(it.label)}</span>${it.key ? `<span class="key">${esc(it.key)}</span>` : ''}</button>`;
+      : it.html || (it.icon ? icon(it.icon) : '');
+    return `<button class="fl-item ${it.danger ? 'danger' : ''} ${it.now ? 'now' : ''}" data-fl="${idx}" ${it.disabled ? 'disabled' : ''}>
+      <span class="lead" ${it.tint ? `style="--tint:${it.tint}"` : ''}>${lead}</span><span class="lbl">${esc(it.label)}</span>${it.key ? `<span class="key">${esc(it.key)}</span>` : ''}</button>`;
   }).join('');
   el.hidden = false;
   el.style.left = '0px'; el.style.top = '0px';
@@ -1151,6 +1185,7 @@ function closeFlyout() {
   el.hidden = true;
   el.innerHTML = '';
   flyoutItems = [];
+  flyoutAnchor = null;
 }
 
 function pasteTarget() {
@@ -1199,11 +1234,15 @@ function showMenu(x, y, items) {
   ], { x, y });
 }
 
-function showBackgroundMenu(x, y) {
+async function showBackgroundMenu(x, y) {
   const target = pasteTarget();
+  const step = await api.historyPeek();
   openFlyout([
     { label: 'Nova pasta', icon: 'newfolder', key: 'Ctrl+Shift+N', disabled: !target, run: () => newFolder() },
     { label: 'Colar', icon: 'paste', key: 'Ctrl+V', disabled: !target, run: () => pasteInto(target) },
+    ...(step.undo || step.redo ? [{ sep: true }] : []),
+    ...(step.undo ? [{ label: `Desfazer ${step.undo}`, icon: 'undo', key: 'Ctrl+Z', run: () => undoLast() }] : []),
+    ...(step.redo ? [{ label: `Refazer ${step.redo}`, icon: 'redo', key: 'Ctrl+Y', run: redoLast }] : []),
     { sep: true },
     { label: 'Selecionar tudo', icon: 'check', key: 'Ctrl+A', disabled: !S.visible.length, run: () => { S.selected = new Set(S.visible.map((i) => i.path)); renderSelection(); } },
     { label: 'Atualizar', icon: 'refresh', key: 'F5', run: () => refresh() },
@@ -1233,81 +1272,15 @@ function runAction(act) {
   }
 }
 
-function clipItems(items, cut) {
-  if (!items.length) return;
-  const paths = items.map((i) => i.path);
-  S.clip = { paths, set: new Set(paths), cut };
-  api.clipSet(paths);
-  paintCut();
-  const n = items.length;
-  toast(cut ? (n === 1 ? 'Recortado. Cole com Ctrl+V' : `${nf.format(n)} itens recortados`) : (n === 1 ? 'Copiado' : `${nf.format(n)} itens copiados`));
-}
-
-async function pasteInto(dir) {
-  if (!dir) { toast('Abra uma pasta para colar', true); return; }
-  const external = await api.clipGet();
-  let paths, move = false;
-  const sameAsClip = S.clip && external.length === S.clip.paths.length && external.every((p) => S.clip.set.has(p));
-  if (external.length && !sameAsClip) paths = external;
-  else if (S.clip) { paths = S.clip.paths; move = S.clip.cut; }
-  if (!paths || !paths.length) { toast('Nada para colar', true); return; }
-  const res = await api.paste(paths, dir, move);
-  if (res.error) { toast('Não dá para colar aqui', true); return; }
-  if (move) { S.clip = null; paintCut(); }
-  if (res.done.length) {
-    toast(move ? `${plural(res.done.length, 'item movido', 'itens movidos')}` : `${plural(res.done.length, 'item colado', 'itens colados')}`);
-    S.selected = new Set(res.done);
-    S.focus = res.done[res.done.length - 1];
-  }
-  if (res.failed) toast(`${plural(res.failed, 'item não pôde', 'itens não puderam')} ser colado${res.failed === 1 ? '' : 's'}`, true);
-  await refresh();
-}
-
 const ARCHIVE_EXTS = new Set(['zip', 'mcaddon', 'mcpack', 'mcworld', 'mctemplate', 'jar', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz']);
 function isArchive(item) { return !item.dir && ARCHIVE_EXTS.has((item.ext || '').toLowerCase()); }
-
-async function selectAfterRefresh(paths) {
-  S.selected = new Set(paths);
-  S.focus = S.anchor = paths[paths.length - 1] || null;
-  await refresh();
-  if (S.focus && elByPath.has(S.focus)) ensureVisible(S.focus);
-}
-
-async function compressItems(items) {
-  closeFlyout();
-  if (!items.length) return;
-  const t = toast(items.length === 1 ? `Compactando ${items[0].name}…` : `Compactando ${plural(items.length, 'item', 'itens')}…`);
-  const res = await api.compress(items.map((i) => i.path));
-  dismissToast(t);
-  if (res.error) { toast('Não deu para compactar', true); return; }
-  toast(`Criado ${baseName(res.path)}`);
-  await selectAfterRefresh([res.path]);
-}
-
-async function extractItem(item) {
-  closeFlyout();
-  const t = toast(`Extraindo ${item.name}…`);
-  const res = await api.extract(item.path);
-  dismissToast(t);
-  if (res.error) { toast(res.error === 'format' ? 'Esse formato não dá para extrair aqui' : 'Não deu para extrair', true); return; }
-  toast(`Extraído em ${baseName(res.path)}`);
-  await selectAfterRefresh([res.path]);
-}
-
-async function duplicateItems(items) {
-  closeFlyout();
-  if (!items.length) return;
-  const res = await api.duplicate(items.map((i) => i.path));
-  if (res.failed) toast(`${plural(res.failed, 'item não pôde', 'itens não puderam')} ser duplicado${res.failed === 1 ? '' : 's'}`, true);
-  if (res.done.length) await selectAfterRefresh(res.done);
-}
 
 async function newFolder() {
   closeFlyout();
   const dir = pasteTarget();
   if (!dir) { toast('Abra uma pasta para criar outra dentro', true); return; }
   const res = await api.mkdir(dir);
-  if (res.error) { toast('Não deu para criar a pasta', true); return; }
+  if (res.error) { toast(`Não deu para criar a pasta: ${why(res.error)}`, true); return; }
   await refresh();
   const item = S.byPath.get(res.path);
   if (item && elByPath.has(res.path)) {
@@ -1315,16 +1288,9 @@ async function newFolder() {
     renderSelection();
     ensureVisible(res.path);
     startRename(item);
-  } else toast('Pasta criada');
+  } else toast('Pasta criada', false, undoAction(res.undo));
+  syncTree();
 }
-
-const RENAME_ERRORS = {
-  name: 'Esse nome não pode ser usado',
-  exists: 'Já existe um item com esse nome',
-  busy: 'O arquivo está aberto em outro programa',
-  denied: 'Não dá para renomear esse item',
-  fail: 'Não deu para renomear'
-};
 
 function startRename(item) {
   const el = elByPath.get(item.path);
@@ -1352,9 +1318,8 @@ function startRename(item) {
     const value = input.value.trim();
     let target = item.path;
     if (commit && value && value !== item.name) {
-      const res = await api.rename(item.path, value);
-      if (res.error) toast(RENAME_ERRORS[res.error] || RENAME_ERRORS.fail, true);
-      else target = res.path;
+      const res = await renameItem(item, value);
+      if (res) target = res.path;
     }
     const stale = S.renaming && S.renaming.stale;
     S.renaming = null;
@@ -1365,6 +1330,7 @@ function startRename(item) {
       S.selected = new Set([target]);
       S.focus = S.anchor = target;
       await refresh();
+      syncTree();
     } else if (stale) await refresh(true);
     $('#scroller').focus();
   };
@@ -1610,7 +1576,7 @@ function bindEvents() {
   view.addEventListener('dragstart', (e) => {
     if (S.mode === 'home') {
       const rc = e.target.closest('[data-home-recent]');
-      if (rc) { e.preventDefault(); api.startDrag([rc.dataset.homeRecent]); }
+      if (rc) { e.preventDefault(); dragOut([rc.dataset.homeRecent]); }
       return;
     }
     const item = itemFromEvent(e);
@@ -1618,7 +1584,7 @@ function bindEvents() {
     if (!item) return;
     if (!S.selected.has(item.path)) { selectOnly(item.path); renderSelection(); }
     pendingClick = null;
-    api.startDrag(selectedItems().map((i) => i.path));
+    dragOut(selectedItems().map((i) => i.path));
   });
 
   view.addEventListener('contextmenu', (e) => {
@@ -1627,7 +1593,7 @@ function bindEvents() {
     e.preventDefault();
     if (!item) {
       if (S.selected.size) { S.selected.clear(); renderSelection(); }
-      if (S.sources.length) showBackgroundMenu(e.clientX, e.clientY);
+      if (S.sources.length || S.folder) showBackgroundMenu(e.clientX, e.clientY);
       return;
     }
     if (!S.selected.has(item.path)) { selectOnly(item.path); renderSelection(); }
@@ -1696,6 +1662,8 @@ function bindEvents() {
       removeSource(remove.dataset.remove);
       return;
     }
+    const tw = e.target.closest('[data-twist]');
+    if (tw) { e.stopPropagation(); toggleTree(tw.dataset.twist); return; }
     const toggle = e.target.closest('[data-toggle]');
     if (toggle) {
       const id = toggle.dataset.toggle;
@@ -1714,8 +1682,8 @@ function bindEvents() {
     if (e.target.closest('[data-mode="cleanup"]')) { setMode('cleanup'); return; }
     const topic = e.target.closest('[data-topic]');
     if (topic) { navigate({ ...PLACE, topic: topic.dataset.topic }); return; }
-    const project = e.target.closest('[data-project]');
-    if (project) { enterFolder(project.dataset.project); return; }
+    const dir = e.target.closest('[data-project], [data-tree], [data-drive]');
+    if (dir) { enterFolder(sidePath(dir)); return; }
     const src = e.target.closest('[data-source]');
     if (src) navigate({ ...PLACE, source: src.dataset.source });
   });
@@ -1723,7 +1691,7 @@ function bindEvents() {
   const sidebarTarget = (el) => {
     if (el.dataset.source) return { ...PLACE, source: el.dataset.source };
     if (el.dataset.topic) return { ...PLACE, topic: el.dataset.topic };
-    if (el.dataset.project) return { ...PLACE, folder: el.dataset.project, source: rootOf(el.dataset.project) };
+    if (el.dataset.project || el.dataset.tree || el.dataset.drive) return { ...PLACE, folder: sidePath(el), source: rootOf(sidePath(el)) };
     if (el.dataset.place) return { ...PLACE, recent: el.dataset.place === 'recent' };
     if (el.dataset.home != null) return { mode: 'home' };
     if (el.dataset.mode) return { ...PLACE, mode: el.dataset.mode };
@@ -1744,6 +1712,7 @@ function bindEvents() {
     const loc = el && sidebarTarget(el);
     if (!loc) return;
     e.preventDefault();
+    if (el.dataset.tree || el.dataset.drive) { folderMenu(sidePath(el), e.clientX, e.clientY); return; }
     const items = [{ label: 'Abrir em nova aba', icon: 'plus', run: () => newTab(loc) }];
     if (el.dataset.topic) {
       const t = topicById(el.dataset.topic);
@@ -1786,16 +1755,12 @@ function bindEvents() {
     const btn = e.target.closest('[data-cmd]');
     if (!btn || btn.disabled) return;
     const id = btn.dataset.cmd;
+    if (flyoutSkip === btn) return;
     if (id === 'sort' || id === 'filter' || id === 'view' || id === 'more') { commandMenu(id, btn); return; }
     if (id === 'panel') { togglePanel(); return; }
     if (id === 'back') { goBack(); return; }
     runAction(id);
   });
-  $('#commandbar').addEventListener('mousedown', (e) => {
-    const btn = e.target.closest('[data-cmd]');
-    if (btn && !$('#flyout').hidden && ['sort', 'filter', 'view', 'more'].includes(btn.dataset.cmd)) e.stopPropagation();
-  });
-
   $('#flyout').addEventListener('click', (e) => {
     const b = e.target.closest('[data-fl]');
     if (!b || b.disabled) return;
@@ -1811,7 +1776,7 @@ function bindEvents() {
     const act = u.dataset.update;
     if (act === 'later') { S.updateDismissed = true; renderBanner(); }
     else if (act === 'download') { S.update = await api.downloadUpdate(); renderBanner(); }
-    else if (act === 'install') api.installUpdate();
+    else if (act === 'install') installUpdate();
   });
 
   $('#quicklook').addEventListener('load', (e) => {
@@ -1823,8 +1788,12 @@ function bindEvents() {
     if (e.target.closest('[data-ql-close]') || e.target === e.currentTarget) closeQuicklook();
   });
 
-  document.addEventListener('mousedown', (e) => { if (!e.target.closest('#flyout')) hideMenu(); });
-  window.addEventListener('focus', () => document.body.classList.add('focused'));
+  document.addEventListener('mousedown', (e) => {
+    if (e.target.closest('#flyout')) return;
+    flyoutSkip = flyoutAnchor && flyoutAnchor.contains(e.target) ? flyoutAnchor : null;
+    hideMenu();
+  }, true);
+  window.addEventListener('focus', () => { document.body.classList.add('focused'); wake(); });
   window.addEventListener('blur', () => document.body.classList.remove('focused'));
   window.addEventListener('blur', hideMenu);
   scroller.addEventListener('scroll', hideMenu, { passive: true });
@@ -1836,7 +1805,7 @@ function bindEvents() {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       S.query = search.value;
-      if (S.mode !== 'browse') S.mode = 'browse';
+      if (S.mode !== 'browse') { S.mode = 'browse'; S.source = null; }
       saveTabs();
       S.selected.clear();
       renderAll();
@@ -1864,10 +1833,18 @@ function bindEvents() {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         const next = e.key === 'ArrowDown' ? (cur + 1) % items.length : (cur - 1 + items.length) % items.length;
-        items.forEach((b, i) => b.classList.toggle('kb', i === next));
+        focusFlyout(items, next);
         return;
       }
       if (e.key === 'Enter' && cur >= 0) { e.preventDefault(); items[cur].click(); return; }
+      if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        const k = normalize(e.key);
+        const order = [...items.slice(cur + 1), ...items.slice(0, cur + 1)];
+        const hit = order.find((b) => normalize(b.querySelector('.lbl').textContent).startsWith(k));
+        if (hit) focusFlyout(items, items.indexOf(hit));
+        return;
+      }
     }
     const inField = e.target instanceof Element && e.target.matches('input, select, textarea');
     const ctrl = e.ctrlKey || e.metaKey;
@@ -1886,9 +1863,12 @@ function bindEvents() {
 
     if (e.key === 'Escape') {
       hideMenu();
+      if (S.clip && S.clip.cut) { S.clip = null; api.clipClear(); paintCut(); return; }
       if (S.selected.size) { S.selected.clear(); renderSelection(); }
       return;
     }
+    if (ctrl && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redoLast(); else undoLast(); return; }
+    if (ctrl && e.key.toLowerCase() === 'y') { e.preventDefault(); redoLast(); return; }
     if (S.mode !== 'browse') return;
 
     if (ctrl && e.key.toLowerCase() === 'a') {
@@ -1926,6 +1906,39 @@ function bindEvents() {
     else if (e.key === 'Home' && S.visible.length) { e.preventDefault(); selectOnly(S.visible[0].path); renderSelection(); ensureVisible(S.focus); }
     else if (e.key === 'End' && S.visible.length) { e.preventDefault(); selectOnly(S.visible[S.visible.length - 1].path); renderSelection(); ensureVisible(S.focus); }
   });
+}
+
+function focusFlyout(items, at) {
+  items.forEach((b, i) => b.classList.toggle('kb', i === at));
+  items[at].scrollIntoView({ block: 'nearest' });
+}
+
+async function installUpdate() {
+  if (await api.installUpdate() === 'busy') toast('Espere a cópia terminar para atualizar', true);
+}
+
+function copyText(text, done) {
+  navigator.clipboard.writeText(text).then(() => toast(done), () => toast('Não deu para copiar', true));
+}
+
+let wokeAt = 0;
+async function wake() {
+  if (S.booting || Date.now() - wokeAt < 3000) return;
+  wokeAt = Date.now();
+  queueRefresh();
+  refreshDrives();
+  syncTree();
+  if (S.projectPaths.length) loadProjects();
+  checkTopics();
+}
+
+async function checkTopics() {
+  if (!S.topics.length) return;
+  const list = await api.topicsCheck();
+  if (JSON.stringify(list) === JSON.stringify(S.topics)) return;
+  S.topics = list;
+  renderSidebar();
+  if (S.mode === 'home') renderHome();
 }
 
 async function addSources() {
@@ -2012,16 +2025,11 @@ async function setTopicColor(t, color) {
 
 async function deleteTopic(t) {
   closeFlyout();
-  const ok = await confirmModal({
-    title: `Excluir o tópico “${t.name}”?`,
-    body: 'Só o tópico some. Os arquivos continuam onde estão.',
-    confirm: 'Excluir tópico',
-    danger: true
-  });
-  if (!ok) return;
-  S.topics = await api.topicDelete(t.id);
+  const res = await api.topicDelete(t.id);
+  S.topics = res.topics;
   if (S.topic === t.id) await navigate({ ...PLACE, mode: 'home' });
   else renderAll();
+  toast(`Tópico “${t.name}” excluído. Os arquivos continuam no lugar`, false, undoAction(res.undo));
 }
 
 async function addToTopic(id, items) {
@@ -2034,12 +2042,11 @@ async function addToTopic(id, items) {
 
 async function removeFromTopic(items) {
   if (!S.topic || !items.length) return;
-  S.topics = await api.topicRemove(S.topic, items.map((i) => i.path));
+  const res = await api.topicRemove(S.topic, items.map((i) => i.path));
+  S.topics = res.topics;
   for (const i of items) S.selected.delete(i.path);
-  const res = await api.topicItems(S.topic);
-  S.folderItems = res.ok ? res.items : [];
-  S.byPath = new Map([...S.items, ...S.folderItems].map((i) => [i.path, i]));
-  renderAll();
+  await reloadTopic();
+  toast(`${plural(items.length, 'item saiu', 'itens saíram')} do tópico`, false, undoAction(res.undo));
 }
 
 function topicPicker(x, y, items) {
@@ -2068,7 +2075,7 @@ function projectMenu(p, x, y) {
     { label: 'Abrir em nova aba', icon: 'plus', run: () => newTab(loc) },
     { label: 'Abrir no VS Code', icon: 'codigo', run: () => openInCode(p) },
     { label: IS_WIN ? 'Abrir no Explorador' : 'Abrir no gerenciador de arquivos', icon: 'reveal', run: () => api.openFolder(p) },
-    { label: 'Copiar caminho', icon: 'copy', run: () => { navigator.clipboard.writeText(p).catch(() => {}); toast('Caminho copiado'); } },
+    { label: 'Copiar caminho', icon: 'copy', run: () => copyText(p, 'Caminho copiado') },
     { sep: true },
     { label: 'Mudar cor', icon: 'pastas', run: () => openFlyout(Object.keys(FOLDER_PALETTE).map((c) => ({ label: FOLDER_NAMES[c], radio: projectColor(p) === c, run: () => setProjectColor(p, c) })), { x, y }) },
     { sep: true },
@@ -2492,6 +2499,15 @@ function clearDrop() {
   dropEl = null;
 }
 
+let outgoing = null;
+let hoverKey = null;
+let hoverTimer = null;
+
+function dragOut(paths) {
+  outgoing = new Set(paths);
+  api.startDrag(paths);
+}
+
 function dropTargetFor(el, projectDrag) {
   if (!(el instanceof Element)) return null;
   if (projectDrag) {
@@ -2502,12 +2518,16 @@ function dropTargetFor(el, projectDrag) {
   if (topic) return { kind: 'topic', el: topic, id: topic.dataset.topic || topic.dataset.homeTopic };
   const pj = el.closest('[data-project]');
   if (pj) return { kind: 'folder', el: pj, path: pj.dataset.project };
-  const src = el.closest('#sidebar [data-source]');
-  if (src) return { kind: 'folder', el: src, path: src.dataset.source };
+  const side = el.closest('#sidebar [data-source], #sidebar [data-tree], #sidebar [data-drive]');
+  if (side) return { kind: 'folder', el: side, path: sidePath(side) };
+  const crumb = el.closest('#address [data-path]');
+  if (crumb) return { kind: 'folder', el: crumb, path: crumb.dataset.path };
+  const tab = el.closest('#tabs [data-tab]');
+  if (tab) return { kind: 'tab', el: tab, index: +tab.dataset.tab };
   if (S.mode === 'browse' && el.closest('#scroller')) {
     const tile = el.closest('[data-i]');
     const item = tile ? S.visible[+tile.dataset.i] : null;
-    if (item && item.dir) return { kind: 'folder', el: tile, path: item.path };
+    if (item && item.dir && !(outgoing && outgoing.has(item.path))) return { kind: 'folder', el: tile, path: item.path };
     if (S.topic) return { kind: 'topic', el: $('#scroller'), id: S.topic };
     const target = pasteTarget();
     if (target) return { kind: 'folder', el: $('#scroller'), path: target };
@@ -2515,25 +2535,65 @@ function dropTargetFor(el, projectDrag) {
   return null;
 }
 
-async function dropPaths(target, paths, copy) {
+function dropIsMove(e) {
+  if (e.ctrlKey) return false;
+  return outgoing || e.shiftKey ? true : 'auto';
+}
+
+function dropCursor(e, wanted) {
+  const allowed = String(e.dataTransfer.effectAllowed || 'all').toLowerCase();
+  const can = (k) => allowed === 'all' || allowed === 'uninitialized' || allowed.includes(k);
+  return [wanted, 'copy', 'link', 'move'].find(can) || 'copy';
+}
+
+function dropHint(e, t) {
+  const el = $('#drop-hint');
+  const inPlace = t && t.kind === 'folder' && outgoing && [...outgoing].every((p) => sameSource(dirName(p), t.path));
+  if (!t || t.kind === 'reorder' || t.kind === 'tab' || inPlace && !e.ctrlKey) { el.hidden = true; return; }
+  const name = t.kind === 'topic' ? (topicById(t.id) || { name: 'tópico' }).name : baseName(t.path);
+  const verb = t.kind === 'topic' ? 'Adicionar a' : dropIsMove(e) === true ? 'Mover para' : dropIsMove(e) === false ? 'Copiar para' : 'Colocar em';
+  const text = `${verb} ${name}`;
+  if (el.textContent !== text) el.textContent = text;
+  el.hidden = false;
+  const w = el.offsetWidth;
+  const below = e.clientY + 76;
+  el.style.transform = `translate(${Math.max(8, Math.min(e.clientX + 6, window.innerWidth - w - 8))}px, ${below > window.innerHeight - 34 ? e.clientY - 40 : below}px)`;
+}
+
+function hoverOpen(t) {
+  const key = !t ? null : t.kind === 'tab' ? 'tab' + t.index : t.el.querySelector && t.el.querySelector('.twist:not(.on)') ? 'dir' + t.path : null;
+  if (key === hoverKey) return;
+  hoverKey = key;
+  clearTimeout(hoverTimer);
+  if (!key) return;
+  hoverTimer = setTimeout(() => {
+    if (t.kind === 'tab') { if (t.index !== S.activeTab) activateTab(t.index); }
+    else toggleTree(t.path, true);
+  }, 650);
+}
+
+function endDrop() {
+  clearDrop();
+  hoverOpen(null);
+  $('#drop-hint').hidden = true;
+}
+
+async function dropPaths(target, paths, move) {
   if (target.kind === 'topic') {
     const res = await api.topicAdd(target.id, paths);
     S.topics = res.topics;
     const t = topicById(target.id);
     renderSidebar();
     if (S.mode === 'home') renderHome();
-    toast(res.added ? `${plural(res.added, 'item adicionado', 'itens adicionados')} a “${t ? t.name : 'tópico'}”` : 'Esses itens já estão no tópico ou ficam fora das suas pastas', !res.added);
-    if (S.topic === target.id) await refresh();
+    toast(res.added ? `${plural(res.added, 'item adicionado', 'itens adicionados')} a “${t ? t.name : 'tópico'}”` : 'Já estava no tópico', !res.added);
+    if (S.topic === target.id) await reloadTopic();
     return;
   }
-  const list = paths.filter((p) => !sameSource(p, target.path) && !sameSource(dirName(p), target.path) && !target.path.toLowerCase().startsWith(p.toLowerCase() + S.sep));
+  const list = paths.filter((p) => !sameSource(p, target.path) && (move === false || !sameSource(dirName(p), target.path)));
   if (!list.length) return;
-  const res = await api.paste(list, target.path, !copy);
-  if (res.error) { toast('Não dá para soltar aqui', true); return; }
-  if (res.done.length) toast(`${plural(res.done.length, copy ? 'item copiado' : 'item movido', copy ? 'itens copiados' : 'itens movidos')} para ${baseName(target.path)}`);
-  if (res.failed) toast(`${plural(res.failed, 'item não pôde', 'itens não puderam')} ser ${copy ? 'copiado' : 'movido'}${res.failed === 1 ? '' : 's'}`, true);
-  await refresh();
-  if (S.projectPaths.length) loadProjects();
+  if (!rootOf(target.path)) await api.allowPath(target.path);
+  const res = await putFiles(list, target.path, move);
+  if (res) await showPaths(res.done.map((d) => d.to));
 }
 
 function bindDragDrop() {
@@ -2555,9 +2615,11 @@ function bindDragDrop() {
     const projectDrag = types.includes(PROJECT_MIME);
     if (!projectDrag && !types.includes('Files')) return;
     const t = dropTargetFor(e.target, projectDrag);
-    if (!t) { clearDrop(); return; }
+    dropHint(e, t);
+    hoverOpen(t);
+    if (!t || t.kind === 'tab') { clearDrop(); return; }
     e.preventDefault();
-    e.dataTransfer.dropEffect = projectDrag ? 'move' : t.kind === 'topic' ? 'link' : e.ctrlKey ? 'copy' : 'move';
+    e.dataTransfer.dropEffect = projectDrag ? 'move' : t.kind === 'topic' ? dropCursor(e, 'link') : outgoing && !e.ctrlKey ? dropCursor(e, 'move') : dropCursor(e, 'copy');
     let cls = 'drop-into';
     if (t.kind === 'reorder') {
       const r = t.el.getBoundingClientRect();
@@ -2571,19 +2633,22 @@ function bindDragDrop() {
     }
   });
   document.addEventListener('dragleave', (e) => {
-    if (!e.relatedTarget || !document.documentElement.contains(e.relatedTarget)) clearDrop();
+    if (!e.relatedTarget || !document.documentElement.contains(e.relatedTarget)) endDrop();
   });
   document.addEventListener('drop', async (e) => {
     const projectDrag = [...e.dataTransfer.types].includes(PROJECT_MIME);
     const t = dropTargetFor(e.target, projectDrag);
     const after = !!dropEl && dropEl.classList.contains('drop-after');
-    clearDrop();
+    const move = dropIsMove(e);
+    endDrop();
     e.preventDefault();
-    if (!t) return;
+    if (!t || t.kind === 'tab') return;
     if (t.kind === 'reorder') { await moveProject(dragProject, t.path, after); return; }
     const paths = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
-    if (paths.length) await dropPaths(t, paths, e.ctrlKey);
+    outgoing = null;
+    if (paths.length) await dropPaths(t, paths, move);
   });
+  window.addEventListener('mousemove', (e) => { if (outgoing && !e.buttons) { outgoing = null; endDrop(); } }, { passive: true });
 }
 
 function bindHome() {
@@ -2595,7 +2660,7 @@ function bindHome() {
       const p = act.dataset.path;
       if (act.dataset.pjAct === 'code') openInCode(p);
       else if (act.dataset.pjAct === 'explorer') api.openFolder(p);
-      else if (act.dataset.pjAct === 'copy') { navigator.clipboard.writeText(p).catch(() => {}); toast('Caminho copiado'); }
+      else if (act.dataset.pjAct === 'copy') copyText(p, 'Caminho copiado');
       else { const r = act.getBoundingClientRect(); projectMenu(p, r.left, r.bottom + 4); }
       return;
     }
@@ -2674,6 +2739,10 @@ function renderSettings() {
       ${IS_WIN && S.canUpdate ? settingsCard('reveal', 'Abrir pastas com a Gaveta', 'Quando um programa ou o Explorador mandar abrir uma pasta, ela abre aqui numa aba nova. A janela “Salvar como” dos programas continua sendo a do Windows.',
         segmented('defaultapp', S.defaultApp ? 'on' : 'off', [['off', 'Desligado'], ['on', 'Ligado']])) : ''}
 
+      <h3 class="set-title">Arquivos</h3>
+      ${settingsCard('trash', 'Confirmar antes de excluir', 'Desligado, o Del manda direto para a Lixeira. Nos dois casos dá para desfazer com <kbd>Ctrl</kbd>+<kbd>Z</kbd>.',
+        segmented('confirmtrash', S.confirmTrash ? 'on' : 'off', [['on', 'Ligado'], ['off', 'Desligado']]))}
+
       <h3 class="set-title">Atualizações</h3>
       ${settingsCard('refresh', `Gaveta ${esc(S.version || '')}`, updateStatusText(), updateBtn)}
 
@@ -2688,6 +2757,7 @@ async function settingsAction(btn) {
   if (btn.dataset.set) {
     const g = { ...(S.glass || { material: 'off', level: 2 }) };
     if (btn.dataset.set === 'icons') { setIconLevel(Number(btn.dataset.value)); return; }
+    if (btn.dataset.set === 'confirmtrash') { S.confirmTrash = btn.dataset.value === 'on'; store.set('confirmTrash', S.confirmTrash); renderSettings(); return; }
     if (btn.dataset.set === 'theme') { S.theme = await api.setTheme(btn.dataset.value); renderSettings(); return; }
     if (btn.dataset.set === 'defaultapp') {
       S.defaultApp = await api.setDefaultApp(btn.dataset.value === 'on');
@@ -2719,7 +2789,7 @@ async function settingsAction(btn) {
     }
     case 'check': S.manualCheck = true; S.updateDismissed = false; S.update = { state: 'checking' }; renderSettings(); api.checkUpdate(); return;
     case 'download': S.update = await api.downloadUpdate(); renderBanner(); break;
-    case 'install': api.installUpdate(); return;
+    case 'install': installUpdate(); return;
     case 'welcome': showWelcome(); return;
     case 'whatsnew': showWhatsNew(); return;
     case 'reset': resetApp(); return;
@@ -2792,8 +2862,14 @@ async function init() {
   bindEvents();
   bindHome();
   bindDragDrop();
+  bindSideKeys();
+  bindSideResize();
   renderAll();
-  api.onChanged(queueRefresh);
+  api.onChanged(() => { queueRefresh(); syncTree(1500); });
+  api.onJob(onJob);
+  api.onRenamed(onRenamed);
+  api.onConfig(onConfig);
+  api.onDrives((list) => { Tree.drives = list; renderSidebar(); renderTabs(); renderNav(); });
   api.onTheme((t) => applyAccent(t.accent));
   api.onDuplicatesProgress(({ done, total }) => {
     S.clean.done = done; S.clean.total = total;
@@ -2806,9 +2882,11 @@ async function init() {
   });
   await Promise.all([refresh(), loadProjects()]);
   S.booting = false;
-  await applyLocation(S.tabs[S.activeTab], true);
+  await applyLocation(S.tabs[S.activeTab], { restore: true });
   api.onOpenFolder((dir) => newTab({ folder: dir, source: rootOf(dir) }));
   if (IS_WIN && S.canUpdate) api.getDefaultApp().then((on) => { S.defaultApp = on; if (S.mode === 'settings') renderSettings(); });
+  refreshDrives();
+  checkTopics();
   $('#scroller').focus();
   if (!store.get('welcomed', false)) setTimeout(() => showWelcome(), 300);
   else if (S.canUpdate && store.get('lastVersion', null) !== S.version) setTimeout(showWhatsNew, 300);
@@ -2833,51 +2911,97 @@ function rootOf(p) {
     .sort((a, b) => b.length - a.length)[0] || null;
 }
 
-async function applyLocation(loc, restore = false) {
-  const prevFolder = S.folder;
-  S.cat = loc.cat || 'tudo';
-  S.mode = loc.mode || 'browse';
-  const placeless = S.mode === 'home' || S.mode === 'settings';
-  S.source = placeless ? null : loc.source || null;
-  S.folder = placeless ? null : loc.folder || null;
-  S.topic = !S.folder && !placeless && loc.topic && topicById(loc.topic) ? loc.topic : null;
-  S.recent = !S.folder && !S.topic && !placeless && !!loc.recent;
-  if (placeless) S.cat = 'tudo';
-  if (S.mode === 'home') loadProjects(false);
+function onRenamed({ from, to }) {
+  const swap = (p) => (p && under(p, from) ? to + p.slice(from.length) : p);
+  const fix = (loc) => { if (loc.folder) loc.folder = swap(loc.folder); if (loc.source) loc.source = swap(loc.source); };
+  fix(S);
+  for (const list of [S.tabs, S.back, S.fwd, ...S.tabs.flatMap((t) => [t.back || [], t.fwd || []])]) list.forEach(fix);
+  const open = treeOpen();
+  for (const key of [...open]) {
+    if (!under(key, from)) continue;
+    open.delete(key);
+    open.add(treeKey(to + key.slice(from.length)));
+    Tree.kids.delete(key);
+  }
+  syncTree();
+}
+
+function onConfig(c) {
+  S.sources = c.sources;
+  S.projectPaths = c.projects;
+  S.projectColors = c.projectColors || {};
+  S.topics = c.topics;
+  if (S.topic && !topicById(S.topic)) { navigate({ ...PLACE, mode: 'home' }); return; }
+  renderSidebar();
+  if (S.mode === 'home' && !S.booting) renderHome();
+}
+
+function resolveLoc(loc) {
+  const mode = loc.mode || 'browse';
+  const placeless = mode === 'home' || mode === 'settings';
+  const folder = placeless ? null : loc.folder || null;
+  const topic = !folder && !placeless && loc.topic && topicById(loc.topic) ? loc.topic : null;
+  return {
+    mode,
+    folder,
+    topic,
+    cat: placeless ? 'tudo' : loc.cat || 'tudo',
+    source: placeless ? null : loc.source || null,
+    recent: !folder && !topic && !placeless && !!loc.recent
+  };
+}
+
+async function applyLocation(loc, { restore = false, quiet = false } = {}) {
+  const seq = ++navSeq;
+  navigating = true;
+  let to = resolveLoc(loc);
+  let res = null;
+  const slow = setTimeout(() => $('#address').classList.add('loading'), 180);
+  try {
+    if (to.folder) {
+      if (!rootOf(to.folder)) await api.allowPath(to.folder);
+      if (seq === navSeq) res = await api.scanFolder(to.folder);
+    } else if (to.topic) res = await api.topicItems(to.topic);
+  } finally {
+    clearTimeout(slow);
+    if (seq === navSeq) { navigating = false; $('#address').classList.remove('loading'); }
+  }
+  if (seq !== navSeq) return null;
+  if (to.folder && !(res && res.ok)) {
+    if (!quiet) toast(res && res.error === 'ENOENT' ? `${baseName(to.folder)} não existe mais` : `Não deu para abrir ${baseName(to.folder)}`, true);
+    if (!restore && !switching) { if (S.folder) api.scanFolder(S.folder); return false; }
+    to = resolveLoc({ ...PLACE, mode: 'home' });
+    res = null;
+  }
+
+  const prev = { folder: S.folder, source: S.source, mode: S.mode };
+  Object.assign(S, to);
+  switching = false;
+  heading = null;
+  S.folderItems = res && res.ok ? res.items : [];
+  if (res && res.topics) S.topics = res.topics;
   S.month = restore ? loc.month || 'all' : 'all';
   S.size = restore ? loc.size || 'all' : 'all';
   if (restore) {
     S.query = loc.query || '';
     $('#search').value = S.query;
   }
-  S.selected = new Set();
+  if (S.mode === 'home') loadProjects(false);
+  if (S.folder) pushHistory(S.folder);
+  else if (prev.folder) api.unwatchFolder();
+  closeQuicklook();
+
+  S.selected = new Set(restore && loc.selected ? loc.selected : []);
   S.focus = restore ? loc.focus || null : null;
   S.anchor = restore ? loc.anchor || null : null;
-  closeQuicklook();
-  if (S.folder) {
-    if (!rootOf(S.folder)) await api.allowPath(S.folder);
-    pushHistory(S.folder);
-    const res = await api.scanFolder(S.folder);
-    if (!res.ok) {
-      toast('Não deu para abrir essa pasta', true);
-      S.folder = restore ? null : prevFolder;
-      if (!S.folder) S.folderItems = [];
-      if (!restore) return false;
-    } else {
-      S.folderItems = res.items;
-    }
-  } else if (S.topic) {
-    if (prevFolder) api.unwatchFolder();
-    const res = await api.topicItems(S.topic);
-    S.folderItems = res.ok ? res.items : [];
-  } else {
-    S.folderItems = [];
-    if (prevFolder) api.unwatchFolder();
-  }
-  S.byPath = new Map([...S.items, ...S.folderItems].map((i) => [i.path, i]));
-  if (restore && loc.selected) S.selected = new Set([...loc.selected].filter((p) => S.byPath.has(p)));
+  rebuildIndex();
+  const came = !restore && prev.mode === 'browse' ? childToward(S.folder || S.source, prev.folder) : null;
+  const mark = came && S.byPath.has(came) ? came : loc.focus && !restore && S.byPath.has(loc.focus) ? loc.focus : null;
+  if (mark) selectOnly(mark);
+
   renderAll();
-  $('#scroller').scrollTop = restore ? loc.scroll || 0 : 0;
+  $('#scroller').scrollTop = loc.scroll || 0;
+  if (mark && elByPath.has(mark)) ensureVisible(mark);
   const view = $('#view');
   view.classList.remove('enter');
   void view.offsetWidth;
@@ -2886,29 +3010,56 @@ async function applyLocation(loc, restore = false) {
   return true;
 }
 
+function childToward(dir, inner) {
+  if (!dir || !inner || sameSource(dir, inner) || !under(inner, dir)) return null;
+  const base = dir.replace(/[\\/]+$/, '');
+  return base + S.sep + inner.slice(base.length + 1).split(/[\\/]/)[0];
+}
+
+let heading = null;
+let switching = false;
+
+function here() {
+  return heading ? { ...snapshot(), ...resolveLoc(heading), scroll: 0, focus: null } : { ...snapshot(), scroll: $('#scroller').scrollTop, focus: S.focus };
+}
+
 async function navigate(patch) {
-  const from = snapshot();
-  const to = { ...from, ...patch };
+  const from = here();
+  const to = { ...from, ...patch, scroll: 0, focus: null };
   if (to.folder && !to.source) to.source = rootOf(to.folder);
-  if (sameLoc(from, to) && !S.query) { renderAll(); return; }
+  if (sameLoc(from, to) && !S.query) { if (!heading) renderAll(); return true; }
   if (S.query) { S.query = ''; $('#search').value = ''; }
+  const fwd = S.fwd;
+  S.back.push(from);
+  if (S.back.length > 100) S.back.shift();
+  S.fwd = [];
+  heading = to;
   const ok = await applyLocation(to);
-  if (ok) { S.back.push(from); S.fwd = []; renderNav(); }
+  if (ok === false) {
+    if (S.back[S.back.length - 1] === from) S.back.pop();
+    S.fwd = fwd;
+    heading = null;
+    renderNav();
+  }
+  return ok;
 }
 
-async function goBack() {
-  if (!S.back.length) return;
-  const to = S.back.pop();
-  S.fwd.push(snapshot());
-  await applyLocation(to);
+async function step(take, give) {
+  if (!take.length) return;
+  const mark = here();
+  const to = take.pop();
+  give.push(mark);
+  heading = to;
+  const ok = await applyLocation(to);
+  if (ok === false) {
+    if (give[give.length - 1] === mark) give.pop();
+    heading = null;
+    renderNav();
+  }
 }
 
-async function goForward() {
-  if (!S.fwd.length) return;
-  const to = S.fwd.pop();
-  S.back.push(snapshot());
-  await applyLocation(to);
-}
+const goBack = () => step(S.back, S.fwd);
+const goForward = () => step(S.fwd, S.back);
 
 function parentLocation() {
   if (S.mode === 'home') return null;
@@ -3004,7 +3155,7 @@ function editAddress() {
     const res = await api.resolvePath(v);
     if (res.error) { toast('Não encontrei esse endereço', true); input.focus(); input.select(); return; }
     close();
-    await navigate({ ...PLACE, folder: res.dir, source: rootOf(res.dir) });
+    if (!await navigate({ ...PLACE, folder: res.dir, source: rootOf(res.dir) })) return;
     if (res.file) {
       const it = S.byPath.get(res.file);
       if (it) { selectOnly(it.path); renderSelection(); ensureVisible(it.path); }
@@ -3048,11 +3199,8 @@ function renderNav() {
   $('#nav-fwd').disabled = !S.fwd.length;
   $('#nav-up').disabled = !parentLocation();
 
-  const crumbs = [`<button class="crumb home" data-crumb='${esc(JSON.stringify({ mode: 'home' }))}' title="Início">${icon('home')}</button>`];
-  const add = (label, loc) => {
-    crumbs.push(`<span class="chev">${icon('chevronRight')}</span>`);
-    crumbs.push(`<button class="crumb" data-crumb='${esc(JSON.stringify(loc))}'>${esc(label)}</button>`);
-  };
+  const parts = [];
+  const add = (label, loc, dir = '') => parts.push({ label, loc, dir });
   const root = S.folder ? rootOf(S.folder) : S.source;
   if (S.mode === 'home') add('Início', { mode: 'home' });
   else if (S.mode === 'cleanup') add('Limpeza', { ...PLACE, mode: 'cleanup', source: S.source });
@@ -3061,13 +3209,13 @@ function renderNav() {
   else if (S.recent) add('Recentes', { ...PLACE, recent: true });
   else if (root) {
     const proj = isProjectsRoot(root);
-    add(baseName(root), proj ? { ...PLACE, folder: root, source: root } : { ...PLACE, source: root });
+    add(baseName(root), proj ? { ...PLACE, folder: root, source: root } : { ...PLACE, source: root }, root);
     if (S.folder) {
       const rel = S.folder.slice(root.replace(/[\\/]$/, '').length).split(/[\\/]/).filter(Boolean);
       let acc = root.replace(/[\\/]$/, '');
       for (const part of rel) {
         acc += S.sep + part;
-        add(part, { ...PLACE, source: root, folder: acc });
+        add(part, { ...PLACE, source: root, folder: acc }, acc);
       }
     }
   } else if (S.folder) {
@@ -3078,12 +3226,20 @@ function renderNav() {
       if (up === p || up.length >= p.length) break;
       p = up;
     }
-    for (const p of chain) add(baseName(p) || p.replace(/[\\/]+$/, '') || p, { ...PLACE, folder: p });
+    for (const p of chain) add(folderName(p), { ...PLACE, folder: p }, p);
   } else add('Tudo', { ...PLACE });
   if (S.mode === 'browse' && S.cat !== 'tudo') add(catLabel(S.cat), snapshot());
-  crumbs.push(`<span class="chev">${icon('chevronRight')}</span>`);
+  const chev = (dir, next) => `<button class="chev" data-chev="${esc(dir)}" data-next="${esc(next || '')}" title="${dir ? `Pastas em ${esc(baseName(dir))}` : 'Ir para'}" tabindex="-1">${icon('chevronRight')}</button>`;
+  const html = [`<button class="crumb home" data-crumb='${esc(JSON.stringify({ mode: 'home' }))}' title="Início">${icon('home')}</button>`];
+  parts.forEach((c, i) => {
+    const up = i ? parts[i - 1].dir : '';
+    html.push(i && !up ? `<span class="chev">${icon('chevronRight')}</span>` : chev(up, c.dir));
+    html.push(`<button class="crumb" data-crumb='${esc(JSON.stringify(c.loc))}' ${c.dir ? `data-path="${esc(c.dir)}"` : ''}>${esc(c.label)}</button>`);
+  });
+  const here = currentPath();
+  if (here && S.cat === 'tudo' && baseItems().some((i) => i.dir)) html.push(chev(here, ''));
   const el = $('#address');
-  el.innerHTML = crumbs.join('');
+  el.innerHTML = html.join('');
   el.scrollLeft = el.scrollWidth;
 }
 
@@ -3109,6 +3265,7 @@ function tabIcon(t) {
   if (t.mode === 'home') return { name: 'home', color: 'inherit' };
   if (t.mode === 'cleanup') return { name: 'limpeza', color: 'inherit' };
   if (t.mode === 'settings') return { name: 'settings', color: 'inherit' };
+  if (t.folder && driveAt(t.folder)) return { name: driveAt(t.folder).removable ? 'usb' : 'drive', color: 'inherit' };
   if (t.folder || t.source) return { name: 'pastas', color: 'var(--c-pastas)' };
   if (t.topic) return { name: 'tag', color: topicColor(topicById(t.topic)) };
   if (t.recent) return { name: 'recentes', color: 'inherit' };
@@ -3118,7 +3275,7 @@ function tabIcon(t) {
 
 function captureTab() {
   const t = S.tabs[S.activeTab];
-  if (!t) return;
+  if (!t || switching) return;
   for (const k of VIEW_KEYS) t[k] = S[k];
   t.selected = new Set(S.selected);
   t.focus = S.focus;
@@ -3137,9 +3294,12 @@ async function activateTab(index, capture = true) {
   if (capture) captureTab();
   S.activeTab = index;
   const t = S.tabs[index];
-  S.back = t.back || [];
-  S.fwd = t.fwd || [];
-  await applyLocation(t, true);
+  S.back = t.back || (t.back = []);
+  S.fwd = t.fwd || (t.fwd = []);
+  switching = true;
+  heading = t;
+  renderTabs();
+  await applyLocation(t, { restore: true });
 }
 
 function newTab(patch = {}) {
@@ -3161,12 +3321,10 @@ function closeTab(index) {
   activateTab(next, false);
 }
 
-
-
 function renderTabs() {
   const live = {};
   for (const k of VIEW_KEYS) live[k] = S[k];
-  const t = S.tabs[S.activeTab] ? { ...S.tabs[S.activeTab], ...live } : null;
+  const t = S.tabs[S.activeTab] ? (switching ? S.tabs[S.activeTab] : { ...S.tabs[S.activeTab], ...live }) : null;
   const narrow = S.tabs.length > 6;
   const parts = [];
   S.tabs.forEach((raw, i) => {
@@ -3212,6 +3370,8 @@ function bindChrome() {
 
   $('#address').addEventListener('click', (e) => {
     if (e.target.closest('.addr-input')) return;
+    const ch = e.target.closest('[data-chev]');
+    if (ch) { if (flyoutSkip !== ch) crumbMenu(ch); return; }
     const c = e.target.closest('[data-crumb]');
     if (c) navigate(JSON.parse(c.dataset.crumb));
     else editAddress();
@@ -3221,7 +3381,7 @@ function bindChrome() {
     e.preventDefault();
     const p = currentPath();
     openFlyout([
-      { label: 'Copiar endereço', icon: 'copy', disabled: !p, run: () => { navigator.clipboard.writeText(p).catch(() => {}); toast('Endereço copiado'); } },
+      { label: 'Copiar endereço', icon: 'copy', disabled: !p, run: () => copyText(p, 'Endereço copiado') },
       { label: 'Editar endereço', icon: 'rename', key: 'Ctrl+L', run: () => editAddress() }
     ], { x: e.clientX, y: e.clientY });
   });

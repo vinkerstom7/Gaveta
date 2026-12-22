@@ -1,7 +1,7 @@
 {
   "name": "gaveta",
   "productName": "Gaveta",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "description": "Seus downloads organizados, sem mover nada.",
   "main": "src/main/main.js",
   "author": {
@@ -11,6 +11,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
+    "test": "node --test test/*.test.js",
     "dist": "electron-builder --win nsis --x64"
   },
   "build": {

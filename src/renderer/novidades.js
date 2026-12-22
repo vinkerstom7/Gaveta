@@ -1,4 +1,14 @@
 const NOVIDADES = {
+  '1.6.0': [
+    'Desfazer (Ctrl+Z) e refazer (Ctrl+Y) para mover, copiar, renomear, excluir, extrair e compactar',
+    'Este PC na barra lateral, com o espaço livre de cada unidade',
+    'As pastas da barra lateral abrem em árvore, e dá para puxar a borda para deixar mais larga',
+    'Setinhas no endereço: clique para pular direto para outra pasta',
+    'Barra de progresso ao copiar, mover, compactar e extrair, com botão de cancelar',
+    'Se já existir um arquivo com o mesmo nome, a Gaveta pergunta se troca, mantém os dois ou pula',
+    'Arrastar arquivos para pastas, projetos e tópicos ficou certeiro e mostra para onde vai',
+    'Voltar e subir lembram onde você estava, e imagens editadas atualizam a miniatura na hora'
+  ],
   '1.5.1': [
     'O app abre direto no Início, sem piscar outra tela antes'
   ],

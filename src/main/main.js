@@ -3,19 +3,21 @@ const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { spawn, execFile } = require('child_process');
-const yazl = require('yazl');
-const yauzl = require('yauzl');
 const { GROUPS, CATEGORIES } = require('./categories');
-const { scanFolder, findDuplicates, statItem, isNoise, mapLimit, extOf } = require('./scanner');
+const { scanFolder, findDuplicates, statItem, isNoise, isSystem, mapLimit } = require('./scanner');
 const legacy = require('./legacy');
+const files = require('./files');
+const jobs = require('./jobs');
+const history = require('./history');
+const { listDrives, loadLabels, childFolders } = require('./drives');
 
 const isWin = process.platform === 'win32';
 const MICA = isWin && parseInt(require('os').release().split('.')[2] || '0', 10) >= 22000;
 const DEV = !__dirname.includes('.asar');
 const APP_VERSION = (() => { try { return require('../../package.json').version; } catch { return app.getVersion(); } })();
-const LOG = path.join(__dirname, '..', '..', 'debug.log');
+const LOG = DEV ? path.join(__dirname, '..', '..', 'debug.log') : path.join(app.getPath('userData'), 'gaveta.log');
+try { if (fs.statSync(LOG).size > 512 * 1024) fs.renameSync(LOG, LOG + '.old'); } catch {}
 function log(...args) {
-  if (!DEV) return;
   try { fs.appendFileSync(LOG, new Date().toISOString() + ' ' + args.map(a => a instanceof Error ? a.stack : typeof a === 'string' ? a : JSON.stringify(a)).join(' ') + '\n'); } catch {}
 }
 const ICON = path.join(__dirname, '..', 'renderer', 'assets', 'icon.png');
@@ -28,7 +30,11 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'gaveta', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: false } }
 ]);
 
-if (!app.requestSingleInstanceLock()) app.quit();
+process.on('uncaughtException', (err) => log('erro', err));
+process.on('unhandledRejection', (err) => log('promessa', err instanceof Error ? err : String(err)));
+
+const PRIMARY = app.requestSingleInstanceLock();
+if (!PRIMARY) app.quit();
 
 let win = null;
 let config = null;
@@ -41,7 +47,14 @@ const configPath = () => path.join(app.getPath('userData'), 'config.json');
 
 function loadConfig() {
   let data = {};
-  try { data = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch {}
+  for (const file of [configPath(), configPath() + '.bak']) {
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      data = JSON.parse(text) || {};
+      if (file === configPath()) fs.writeFileSync(file + '.bak', text);
+      break;
+    } catch {}
+  }
   const sources = Array.isArray(data.sources) ? data.sources.filter(s => typeof s === 'string' && s.length) : [];
   return { sources: dedupe(sources), topics: cleanTopics(data.topics), projects: loadProjects(data), projectColors: cleanColors(data.projectColors), installToken: typeof data.installToken === 'string' ? data.installToken : null, glass: cleanGlass(data.glass), theme: ['system', 'light', 'dark'].includes(data.theme) ? data.theme : 'system' };
 }
@@ -124,7 +137,10 @@ function cleanGlass(g) {
   return { material, level };
 }
 
+let topicPaths = null;
+
 function saveConfig() {
+  topicPaths = null;
   try {
     fs.mkdirSync(path.dirname(configPath()), { recursive: true });
     const tmp = configPath() + '.tmp';
@@ -156,10 +172,21 @@ function allowVisit(dir) {
 function isAllowed(p) {
   if (typeof p !== 'string' || !p) return false;
   const target = norm(p);
-  return allowedRoots().some(s => {
-    const root = norm(s);
-    return target === root || target.startsWith(root + path.sep);
-  });
+  if (allowedRoots().some(s => within(target, norm(s)))) return true;
+  if (!topicPaths) topicPaths = new Set(config.topics.flatMap(t => t.paths.map(norm)));
+  return topicPaths.has(target);
+}
+
+function within(target, root) {
+  return target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+}
+
+function inside(child, parent) {
+  return within(norm(child), norm(parent));
+}
+
+function isSourceRoot(p) {
+  return config.sources.some(s => norm(s) === norm(p));
 }
 
 function allowedList(paths) {
@@ -205,6 +232,48 @@ function rewatch() {
   }
 }
 
+function pauseWatchers(paths) {
+  let paused = false;
+  for (const p of paths) {
+    for (const [root, w] of watchers) {
+      if (!inside(root, p)) continue;
+      try { w.close(); } catch {}
+      watchers.delete(root);
+      paused = true;
+    }
+    if (folderWatcher && watchedFolder && inside(watchedFolder, p)) { watchFolder(null); paused = true; }
+  }
+  return () => { if (paused) rewatch(); };
+}
+
+function moved(p, from, to) {
+  const n = norm(p), f = norm(from);
+  if (n === f) return to;
+  return within(n, f) ? path.join(to, path.relative(from, p)) : null;
+}
+
+function retarget(from, to) {
+  let changed = false;
+  const swap = (list) => list.map(p => { const next = moved(p, from, to); if (next) changed = true; return next || p; });
+  for (const t of config.topics) t.paths = swap(t.paths);
+  config.projects = swap(config.projects);
+  const before = config.sources;
+  config.sources = swap(config.sources);
+  for (const p of Object.keys(config.projectColors)) {
+    const next = moved(p, from, to);
+    if (next) { config.projectColors[next] = config.projectColors[p]; delete config.projectColors[p]; changed = true; }
+  }
+  for (const p of [...visitedRoots]) { const next = moved(p, from, to); if (next) { visitedRoots.delete(p); visitedRoots.add(next); } }
+  if (before.some((p, i) => p !== config.sources[i])) { lastScanSig = null; rewatch(); }
+  if (changed) saveConfig();
+  notify('renamed', { from, to });
+  if (changed) notifyConfig();
+}
+
+function notifyConfig() {
+  notify('config', { sources: config.sources, projects: config.projects, projectColors: config.projectColors, topics: topicsState() });
+}
+
 const SHELL_THUMB_CATS = new Set(['imagens', 'videos', 'documentos', 'design', 'pastas', 'outros']);
 const extFailures = new Map();
 const pendingThumbs = new Map();
@@ -247,9 +316,13 @@ const RAW_DECODE = new Set(['png', 'jpg', 'jpeg', 'jfif', 'bmp', 'gif']);
 const LOSSY_OK = new Set(['jpg', 'jpeg', 'jfif', 'heic', 'heif', 'avif', 'bmp', 'tif', 'tiff', 'arw', 'dng', 'cr2', 'cr3', 'nef', 'raf', 'orf', 'rw2']);
 const thumbDir = () => path.join(app.getPath('userData'), 'thumbs');
 
-function diskKey(file, size) {
+function stampOf(file) {
   const item = lastItems.get(file);
-  const stamp = item ? `${item.size}|${Math.round(item.modified)}` : '';
+  return item ? `${item.size}|${Math.round(item.modified)}` : '';
+}
+
+function diskKey(file, size) {
+  const stamp = stampOf(file);
   return require('crypto').createHash('sha1').update(`${file}|${stamp}|${size}`).digest('hex');
 }
 
@@ -322,7 +395,7 @@ async function renderThumb(file, size) {
 }
 
 async function thumbnail(file, size) {
-  const key = file + '|' + size;
+  const key = file + '|' + size + '|' + stampOf(file);
   if (thumbCache.has(key)) {
     const v = thumbCache.get(key);
     thumbCache.delete(key);
@@ -344,7 +417,7 @@ function registerProtocol() {
   protocol.handle('gaveta', async (req) => {
     const url = new URL(req.url);
     const file = url.searchParams.get('p');
-    if (!isAllowed(file)) { log('denied', req.url, file); return new Response('', { status: 403 }); }
+    if (!isAllowed(file)) { if (DEV) log('denied', file); return new Response('', { status: 403 }); }
 
     if (url.hostname === 'thumb') {
       const size = Math.max(32, Math.min(512, parseInt(url.searchParams.get('s'), 10) || 256));
@@ -387,6 +460,23 @@ function createWindow() {
   win.webContents.on('will-navigate', e => e.preventDefault());
   win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(1));
   win.once('ready-to-show', () => win.show());
+  win.on('close', (e) => {
+    if (!jobs.busy()) return;
+    const pick = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      buttons: ['Continuar', 'Cancelar e fechar'],
+      defaultId: 0,
+      cancelId: 0,
+      title: 'Gaveta',
+      message: 'Ainda tem uma tarefa em andamento',
+      detail: 'Se fechar agora, ela é cancelada. O que já terminou continua no lugar.'
+    });
+    e.preventDefault();
+    if (pick !== 1) return;
+    jobs.cancelAll();
+    const leave = () => { if (jobs.busy()) setTimeout(leave, 80); else if (win) win.close(); };
+    leave();
+  });
   win.on('closed', () => { win = null; });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }
@@ -431,24 +521,34 @@ ipcMain.handle('scan', async (_e, ifChanged) => {
 });
 
 let folderWatcher = null;
+let watchedFolder = null;
 function watchFolder(dir) {
   if (folderWatcher) { try { folderWatcher.close(); } catch {} folderWatcher = null; }
-  if (!dir || config.sources.some(s => norm(s) === norm(dir))) return;
+  watchedFolder = null;
+  if (!dir || isSourceRoot(dir)) return;
   try {
-    folderWatcher = fs.watch(dir, { persistent: false }, scheduleChanged);
-    folderWatcher.on('error', () => { try { folderWatcher.close(); } catch {} folderWatcher = null; });
+    const w = fs.watch(dir, { persistent: false }, scheduleChanged);
+    folderWatcher = w;
+    watchedFolder = dir;
+    w.on('error', () => {
+      try { w.close(); } catch {}
+      if (folderWatcher === w) { folderWatcher = null; watchedFolder = null; }
+      scheduleChanged();
+    });
   } catch {}
 }
 
+let folderSeq = 0;
 ipcMain.handle('scanFolder', async (_e, dir) => {
   if (!isAllowed(dir)) return { ok: false, error: 'DENIED', items: [] };
+  const seq = ++folderSeq;
   const r = await scanFolder(dir);
   for (const it of r.items) lastItems.set(it.path, it);
-  watchFolder(r.ok ? dir : null);
+  if (seq === folderSeq && !(r.ok && watchedFolder === dir)) watchFolder(r.ok ? dir : null);
   return r;
 });
 
-ipcMain.handle('unwatchFolder', () => watchFolder(null));
+ipcMain.handle('unwatchFolder', () => { folderSeq++; watchFolder(null); });
 
 ipcMain.handle('open', async (_e, paths) => {
   const list = allowedList(paths).slice(0, 12);
@@ -469,142 +569,17 @@ ipcMain.handle('reveal', (_e, p) => {
 
 function openInExplorer(p) {
   if (!isWin) return shell.openPath(p);
-  try { spawn('explorer.exe', [p], { detached: true, stdio: 'ignore' }).unref(); } catch {}
+  try { spawn('explorer.exe', [`"${p}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref(); } catch {}
 }
 
 ipcMain.handle('openFolder', (_e, p) => {
   if (isAllowed(p)) return openInExplorer(p);
 });
 
-ipcMain.handle('trash', async (_e, paths) => {
-  const ok = [], failed = [];
-  for (const p of allowedList(paths)) {
-    if (config.sources.some(s => norm(s) === norm(p))) { failed.push(p); continue; }
-    try { await shell.trashItem(p); ok.push(p); } catch { failed.push(p); }
-  }
-  scheduleChanged();
-  return { ok, failed };
-});
-
 ipcMain.handle('copyPaths', (_e, paths) => {
   const list = allowedList(paths);
   if (list.length) clipboard.writeText(list.join(isWin ? '\r\n' : '\n'));
   return list.length;
-});
-
-const BAD_CHARS = isWin ? /[<>:"/\\|?*\u0000-\u001f]/ : /[/\u0000]/;
-const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
-
-function cleanName(n) {
-  if (typeof n !== 'string') return null;
-  let name = n.trim();
-  if (isWin) name = name.replace(/[. ]+$/, '');
-  if (!name || name === '.' || name === '..' || name.length > 255 || BAD_CHARS.test(name)) return null;
-  if (isWin && RESERVED.test(name)) return null;
-  return name;
-}
-
-function isSourceRoot(p) {
-  return config.sources.some(s => norm(s) === norm(p));
-}
-
-function uniquePath(dir, name, isDir) {
-  let dest = path.join(dir, name);
-  if (!fs.existsSync(dest)) return dest;
-  const ext = isDir ? '' : path.extname(name);
-  const base = ext ? name.slice(0, -ext.length) : name;
-  for (let i = 2; i < 10000; i++) {
-    dest = path.join(dir, `${base} (${i})${ext}`);
-    if (!fs.existsSync(dest)) return dest;
-  }
-  return null;
-}
-
-function inside(child, parent) {
-  const c = norm(child), p = norm(parent);
-  return c === p || c.startsWith(p + path.sep);
-}
-
-function powershell(script, env = {}) {
-  return new Promise((resolve) => {
-    let out = '';
-    let ps;
-    try {
-      ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-        { env: { ...process.env, ...env }, windowsHide: true });
-    } catch { resolve(''); return; }
-    const timer = setTimeout(() => { try { ps.kill(); } catch {} }, 8000);
-    ps.stdout.on('data', (d) => { out += d; });
-    ps.on('error', () => { clearTimeout(timer); resolve(''); });
-    ps.on('close', () => { clearTimeout(timer); resolve(out); });
-  });
-}
-
-ipcMain.handle('fs:rename', async (_e, p, newName) => {
-  if (!isAllowed(p) || isSourceRoot(p)) return { error: 'denied' };
-  const name = cleanName(newName);
-  if (!name) return { error: 'name' };
-  const dest = path.join(path.dirname(p), name);
-  if (dest === p) return { path: p };
-  if (norm(dest) !== norm(p) && fs.existsSync(dest)) return { error: 'exists' };
-  try { await fs.promises.rename(p, dest); }
-  catch (err) { return { error: ['EBUSY', 'EPERM', 'EACCES'].includes(err.code) ? 'busy' : 'fail' }; }
-  retargetTopics(p, dest);
-  scheduleChanged();
-  return { path: dest };
-});
-
-ipcMain.handle('fs:mkdir', async (_e, dir) => {
-  if (!isAllowed(dir)) return { error: 'denied' };
-  const dest = uniquePath(dir, 'Nova pasta', true);
-  if (!dest) return { error: 'fail' };
-  try { await fs.promises.mkdir(dest); } catch { return { error: 'fail' }; }
-  scheduleChanged();
-  return { path: dest };
-});
-
-ipcMain.handle('fs:paste', async (_e, paths, dir, move) => {
-  if (!isAllowed(dir)) return { error: 'denied', done: [], failed: 0 };
-  const list = (Array.isArray(paths) ? paths : []).filter(p => typeof p === 'string' && path.isAbsolute(p)).slice(0, 5000);
-  const done = [];
-  let failed = 0;
-  for (const src of list) {
-    try {
-      const st = await fs.promises.stat(src);
-      if (st.isDirectory() && inside(dir, src)) { failed++; continue; }
-      const doMove = move && isAllowed(src) && !isSourceRoot(src);
-      if (doMove && norm(path.dirname(src)) === norm(dir)) { done.push(src); continue; }
-      const dest = uniquePath(dir, path.basename(src), st.isDirectory());
-      if (!dest) { failed++; continue; }
-      if (doMove) {
-        try { await fs.promises.rename(src, dest); }
-        catch (err) {
-          if (err.code !== 'EXDEV') throw err;
-          await fs.promises.cp(src, dest, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true });
-          await fs.promises.rm(src, { recursive: true, force: true });
-        }
-        retargetTopics(src, dest);
-      } else {
-        await fs.promises.cp(src, dest, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true });
-      }
-      done.push(dest);
-    } catch { failed++; }
-  }
-  scheduleChanged();
-  return { done, failed };
-});
-
-ipcMain.handle('fs:clipSet', (_e, paths) => {
-  const list = allowedList(paths);
-  if (!isWin || !list.length) return;
-  powershell('$p = $env:GAVETA_PATHS | ConvertFrom-Json; Set-Clipboard -LiteralPath $p', { GAVETA_PATHS: JSON.stringify(list) });
-});
-
-ipcMain.handle('fs:clipGet', async () => {
-  if (!isWin) return [];
-  try { if (!clipboard.readBuffer('FileNameW').length) return []; } catch { return []; }
-  const out = await powershell('[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }');
-  return out.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
 });
 
 ipcMain.handle('fs:openWith', (_e, p) => {
@@ -637,23 +612,56 @@ ipcMain.handle('fs:props', async (_e, paths) => {
   return out;
 });
 
+const topicCounts = new Map();
+
 function topicsState() {
-  return config.topics.map(t => ({ id: t.id, name: t.name, color: t.color, count: t.paths.length }));
+  return config.topics.map(t => {
+    const known = topicCounts.get(t.id);
+    return { id: t.id, name: t.name, color: t.color, count: known && known.of === t.paths.length ? known.found : t.paths.length };
+  });
 }
 
-function retargetTopics(from, to) {
-  const f = norm(from);
-  let changed = false;
-  for (const t of config.topics) {
-    t.paths = t.paths.map(p => {
-      const n = norm(p);
-      if (n === f) { changed = true; return to; }
-      if (n.startsWith(f + path.sep)) { changed = true; return to + p.slice(from.length); }
-      return p;
-    });
-  }
-  if (changed) saveConfig();
+function shiftCount(t, by) {
+  const known = topicCounts.get(t.id);
+  if (known) topicCounts.set(t.id, { of: t.paths.length, found: Math.max(0, known.found + by) });
 }
+
+function dropFromTopics(p) {
+  const dropped = [];
+  for (const t of config.topics) {
+    const gone = t.paths.filter(x => inside(x, p));
+    if (!gone.length) continue;
+    t.paths = t.paths.filter(x => !gone.includes(x));
+    shiftCount(t, -gone.length);
+    dropped.push({ id: t.id, paths: gone });
+  }
+  if (dropped.length) { saveConfig(); notifyConfig(); }
+  return dropped;
+}
+
+function addToTopics(list) {
+  for (const { id, paths } of list) {
+    const t = topicById(id);
+    if (!t) continue;
+    const have = new Set(t.paths.map(norm));
+    const back = paths.filter(p => !have.has(norm(p)));
+    t.paths.push(...back);
+    shiftCount(t, back.length);
+  }
+  saveConfig();
+  notifyConfig();
+}
+
+function setTopic(id, value, index) {
+  const at = config.topics.findIndex(t => t.id === id);
+  if (!value) config.topics = config.topics.filter(t => t.id !== id);
+  else if (at >= 0) config.topics[at] = { ...value, paths: [...value.paths] };
+  else config.topics.splice(Math.min(index, config.topics.length), 0, { ...value, paths: [...value.paths] });
+  saveConfig();
+  notifyConfig();
+}
+
+const copyTopic = (t) => ({ ...t, paths: [...t.paths] });
 
 const topicById = (id) => config.topics.find(t => t.id === id);
 
@@ -679,27 +687,40 @@ ipcMain.handle('topics:update', (_e, id, patch) => {
 });
 
 ipcMain.handle('topics:delete', (_e, id) => {
-  config.topics = config.topics.filter(t => t.id !== id);
+  const index = config.topics.findIndex(t => t.id === id);
+  if (index < 0) return { topics: topicsState(), undo: null };
+  const [gone] = config.topics.splice(index, 1);
   saveConfig();
-  return topicsState();
+  return { topics: topicsState(), undo: history.record(`excluir o tópico ${gone.name}`, [{ t: 'topic', id, before: gone, after: null, index }]) };
 });
 
 ipcMain.handle('topics:add', (_e, id, paths) => {
   const t = topicById(id);
   if (!t) return { added: 0, topics: topicsState() };
   const have = new Set(t.paths.map(norm));
-  const add = allowedList(paths).filter(p => !have.has(norm(p)));
+  const add = (Array.isArray(paths) ? paths : []).filter(p => (isAllowed(p) || fileApi.isGranted(p)) && !have.has(norm(p))).slice(0, 5000);
   t.paths.push(...add);
+  shiftCount(t, add.length);
   saveConfig();
   return { added: add.length, topics: topicsState() };
 });
 
 ipcMain.handle('topics:remove', (_e, id, paths) => {
   const t = topicById(id);
-  if (t) {
-    const drop = new Set((Array.isArray(paths) ? paths : []).map(norm));
-    t.paths = t.paths.filter(p => !drop.has(norm(p)));
-    saveConfig();
+  if (!t) return { topics: topicsState(), undo: null };
+  const before = copyTopic(t);
+  const drop = new Set((Array.isArray(paths) ? paths : []).map(norm));
+  t.paths = t.paths.filter(p => !drop.has(norm(p)));
+  saveConfig();
+  const n = before.paths.length - t.paths.length;
+  shiftCount(t, -n);
+  return { topics: topicsState(), undo: n ? history.record(`tirar ${n === 1 ? '1 item' : n + ' itens'} de ${t.name}`, [{ t: 'topic', id, before, after: copyTopic(t), index: config.topics.indexOf(t) }]) : null };
+});
+
+ipcMain.handle('topics:check', async () => {
+  for (const t of config.topics) {
+    const found = await mapLimit(t.paths, 32, (p) => fs.promises.access(p).then(() => 1, () => 0));
+    topicCounts.set(t.id, { of: t.paths.length, found: found.reduce((n, x) => n + x, 0) });
   }
   return topicsState();
 });
@@ -710,7 +731,8 @@ ipcMain.handle('topics:items', async (_e, id) => {
   const list = t.paths.filter(isAllowed);
   const items = (await mapLimit(list, 32, (p) => statItem(p, path.dirname(p)))).filter(Boolean);
   for (const it of items) lastItems.set(it.path, it);
-  return { ok: true, items };
+  topicCounts.set(id, { of: t.paths.length, found: items.length });
+  return { ok: true, items, topics: topicsState() };
 });
 
 async function projectInfo(full) {
@@ -744,6 +766,16 @@ ipcMain.handle('projects:add', async () => {
   return state();
 });
 
+ipcMain.handle('projects:addPath', (_e, p) => {
+  try {
+    if (typeof p === 'string' && path.isAbsolute(p) && fs.statSync(p).isDirectory()) {
+      config.projects = dedupe([...config.projects, path.normalize(p)]);
+      saveConfig();
+    }
+  } catch {}
+  return state();
+});
+
 ipcMain.handle('projects:remove', (_e, p) => {
   config.projects = config.projects.filter(x => norm(x) !== norm(p));
   delete config.projectColors[p];
@@ -773,7 +805,8 @@ ipcMain.handle('projects:reorder', (_e, order) => {
 
 ipcMain.handle('openCode', (_e, p) => {
   if (!isAllowed(p)) return false;
-  return shell.openExternal('vscode://file/' + encodeURI(p.replace(/\\/g, '/'))).then(() => true, () => false);
+  const url = p.replace(/\\/g, '/').split('/').map((part, i) => (i === 0 && /^[a-z]:$/i.test(part) ? part : encodeURIComponent(part))).join('/');
+  return shell.openExternal('vscode://file/' + url.replace(/^\//, '')).then(() => true, () => false);
 });
 
 const PLACE_ALIASES = {
@@ -816,7 +849,7 @@ ipcMain.handle('nav:complete', async (_e, input) => {
   let entries;
   try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return []; }
   return entries
-    .filter(e => e.isDirectory() && !e.name.startsWith('$') && e.name.toLowerCase().startsWith(prefix))
+    .filter(e => e.isDirectory() && !isSystem(dir, e.name) && e.name.toLowerCase().startsWith(prefix))
     .map(e => path.join(dir, e.name))
     .sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }))
     .slice(0, 12);
@@ -828,129 +861,12 @@ ipcMain.handle('nav:allow', (_e, dir) => {
   }
 });
 
-const ARCHIVE_ZIP = new Set(['zip', 'mcaddon', 'mcpack', 'mcworld', 'mctemplate', 'jar']);
-const ARCHIVE_TAR = new Set(['rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz']);
+ipcMain.handle('nav:children', (_e, dir) => (typeof dir === 'string' && path.isAbsolute(dir) ? childFolders(dir) : null));
 
-function stripExt(name) {
-  const ext = path.extname(name);
-  return ext ? name.slice(0, -ext.length) : name;
-}
-
-async function addToZip(zip, full, rel) {
-  const st = await fs.promises.lstat(full);
-  if (st.isSymbolicLink()) return;
-  if (st.isDirectory()) {
-    const entries = await fs.promises.readdir(full);
-    if (!entries.length) zip.addEmptyDirectory(rel.replace(/\\/g, '/'));
-    for (const name of entries) await addToZip(zip, path.join(full, name), path.join(rel, name));
-  } else if (st.isFile()) {
-    zip.addFile(full, rel.replace(/\\/g, '/'), { mtime: st.mtime });
-  }
-}
-
-ipcMain.handle('fs:compress', async (_e, paths) => {
-  const list = allowedList(paths);
-  if (!list.length) return { error: 'denied' };
-  const dir = path.dirname(list[0]);
-  const base = list.length === 1 ? stripExt(path.basename(list[0])) || path.basename(list[0]) : path.basename(dir) || 'Arquivos';
-  const dest = uniquePath(dir, `${base}.zip`, false);
-  if (!dest) return { error: 'fail' };
-  try {
-    const zip = new yazl.ZipFile();
-    const done = new Promise((resolve, reject) => {
-      const out = fs.createWriteStream(dest);
-      out.on('close', resolve);
-      out.on('error', reject);
-      zip.outputStream.on('error', reject).pipe(out);
-    });
-    for (const p of list) {
-      if (norm(p) === norm(dest)) continue;
-      await addToZip(zip, p, path.basename(p));
-    }
-    zip.end();
-    await done;
-  } catch {
-    try { await fs.promises.rm(dest, { force: true }); } catch {}
-    return { error: 'fail' };
-  }
-  scheduleChanged();
-  return { path: dest };
-});
-
-function extractZip(file, dest) {
-  return new Promise((resolve, reject) => {
-    yauzl.open(file, { lazyEntries: true, autoClose: true }, (err, zip) => {
-      if (err) return reject(err);
-      const root = path.resolve(dest);
-      zip.on('error', reject);
-      zip.on('end', resolve);
-      zip.on('entry', (entry) => {
-        const name = entry.fileName.replace(/\\/g, '/');
-        const target = path.resolve(root, ...name.split('/').filter(Boolean));
-        if (target !== root && !target.startsWith(root + path.sep)) { zip.readEntry(); return; }
-        if (name.endsWith('/')) {
-          fs.promises.mkdir(target, { recursive: true }).then(() => zip.readEntry(), reject);
-          return;
-        }
-        fs.promises.mkdir(path.dirname(target), { recursive: true }).then(() => {
-          zip.openReadStream(entry, (e2, stream) => {
-            if (e2) return reject(e2);
-            const out = fs.createWriteStream(target);
-            out.on('error', reject);
-            out.on('close', () => zip.readEntry());
-            stream.on('error', reject).pipe(out);
-          });
-        }, reject);
-      });
-      zip.readEntry();
-    });
-  });
-}
-
-function extractTar(file, dest) {
-  return new Promise((resolve, reject) => {
-    execFile(isWin ? 'tar.exe' : 'tar', ['-xf', file, '-C', dest], { windowsHide: true, timeout: 10 * 60 * 1000 }, (err) => (err ? reject(err) : resolve()));
-  });
-}
-
-ipcMain.handle('fs:extract', async (_e, file) => {
-  if (!isAllowed(file)) return { error: 'denied' };
-  const ext = path.extname(file).slice(1).toLowerCase();
-  const zipLike = ARCHIVE_ZIP.has(ext);
-  if (!zipLike && !ARCHIVE_TAR.has(ext)) return { error: 'format' };
-  const dir = path.dirname(file);
-  const dest = uniquePath(dir, stripExt(path.basename(file)).replace(/\.tar$/i, '') || 'Extraído', true);
-  if (!dest) return { error: 'fail' };
-  try {
-    await fs.promises.mkdir(dest);
-    if (zipLike) await extractZip(file, dest);
-    else await extractTar(file, dest);
-  } catch {
-    try { await fs.promises.rm(dest, { recursive: true, force: true }); } catch {}
-    return { error: zipLike ? 'fail' : 'format' };
-  }
-  scheduleChanged();
-  return { path: dest };
-});
-
-ipcMain.handle('fs:duplicate', async (_e, paths) => {
-  const done = [];
-  let failed = 0;
-  for (const src of allowedList(paths)) {
-    if (isSourceRoot(src)) { failed++; continue; }
-    try {
-      const st = await fs.promises.stat(src);
-      const name = path.basename(src);
-      const ext = st.isDirectory() ? '' : path.extname(name);
-      const base = ext ? name.slice(0, -ext.length) : name;
-      const dest = uniquePath(path.dirname(src), `${base} - Cópia${ext}`, st.isDirectory());
-      if (!dest) { failed++; continue; }
-      await fs.promises.cp(src, dest, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true });
-      done.push(dest);
-    } catch { failed++; }
-  }
-  scheduleChanged();
-  return { done, failed };
+ipcMain.handle('nav:drives', async () => {
+  const list = await listDrives();
+  loadLabels(list).then(async (changed) => { if (changed) notify('drives', await listDrives()); }).catch(() => {});
+  return list;
 });
 
 const SHELL_KEYS = ['HKCU\\Software\\Classes\\Directory\\shell', 'HKCU\\Software\\Classes\\Drive\\shell'];
@@ -989,7 +905,8 @@ ipcMain.handle('defaultApp:get', () => isDefaultFolderApp());
 ipcMain.handle('defaultApp:set', (_e, on) => setDefaultFolderApp(!!on));
 
 function folderArg(argv) {
-  for (const a of argv.slice(1)) {
+  for (const raw of argv.slice(1)) {
+    const a = raw && raw.replace(/"+$/, '').replace(/^([a-z]:)$/i, '$1\\');
     if (!a || a.startsWith('-') || !path.isAbsolute(a)) continue;
     try { if (fs.statSync(a).isDirectory()) return path.normalize(a); } catch {}
   }
@@ -1033,6 +950,7 @@ ipcMain.handle('sources:downloads', () => {
 });
 
 ipcMain.handle('app:reset', () => {
+  history.clear();
   config = { sources: [], topics: [], projects: [], projectColors: {}, installToken: config.installToken, glass: cleanGlass(null), theme: 'system' };
   nativeTheme.themeSource = 'system';
   saveConfig();
@@ -1098,6 +1016,7 @@ ipcMain.handle('update:download', async () => {
 
 ipcMain.handle('update:install', () => {
   if (!updater || updateState.state !== 'ready') return;
+  if (jobs.busy()) return 'busy';
   for (const w of watchers.values()) { try { w.close(); } catch {} }
   watchers.clear();
   watchFolder(null);
@@ -1124,6 +1043,11 @@ ipcMain.handle('legacy:restore', async () => {
   scheduleChanged();
   return { ...result, legacy: legacy.detect() };
 });
+
+jobs.setSender((channel, payload) => notify(channel, payload));
+ipcMain.on('job:cancel', (_e, id) => jobs.cancelJob(id));
+
+const fileApi = files.register({ ipcMain, shell, clipboard, isAllowed, allowedList, isSourceRoot, norm, inside, scheduleChanged, retarget, dropFromTopics, addToTopics, setTopic, pauseWatchers });
 
 ipcMain.on('drag', async (e, paths) => {
   const list = allowedList(paths).filter(p => lastItems.has(p));
@@ -1178,6 +1102,7 @@ app.on('second-instance', (_e, argv) => {
 });
 
 app.whenReady().then(() => {
+  if (!PRIMARY) return;
   Menu.setApplicationMenu(null);
   config = loadConfig();
   nativeTheme.themeSource = config.theme;

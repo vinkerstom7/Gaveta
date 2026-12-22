@@ -18,6 +18,19 @@ function isNoise(name) {
   return PARTIAL.has(extOf(lower));
 }
 
+const isWin = process.platform === 'win32';
+const ROOT_SYSTEM = new Set(['system volume information', 'config.msi', 'recovery', 'documents and settings', 'msocache', 'lost+found', 'pagefile.sys', 'hiberfil.sys', 'swapfile.sys', 'dumpstack.log', 'dumpstack.log.tmp']);
+
+function isSystem(dir, name) {
+  const lower = name.toLowerCase();
+  if (path.parse(dir).root === path.normalize(dir)) return ROOT_SYSTEM.has(lower) || lower.startsWith('$');
+  return isWin && /^ntuser\.(dat|ini|pol)/.test(lower);
+}
+
+async function readable(dir) {
+  try { const d = await fs.promises.opendir(dir); await d.close(); return true; } catch { return false; }
+}
+
 async function mapLimit(list, limit, fn) {
   const out = new Array(list.length);
   let next = 0;
@@ -39,8 +52,12 @@ async function scanFolder(root) {
     return { root, ok: false, error: err.code || 'ERRO', items: [] };
   }
 
-  const candidates = entries.filter(e => !isNoise(e.name) && (e.isFile() || e.isDirectory() || e.isSymbolicLink()));
-  const items = await mapLimit(candidates, 32, (e) => statItem(path.join(root, e.name), root));
+  const candidates = entries.filter(e => !isNoise(e.name) && !isSystem(root, e.name) && (e.isFile() || e.isDirectory() || e.isSymbolicLink()));
+  const items = await mapLimit(candidates, 32, async (e) => {
+    const item = await statItem(path.join(root, e.name), root);
+    if (item && item.dir && isWin && e.isSymbolicLink() && !(await readable(item.path))) return null;
+    return item;
+  });
   return { root, ok: true, items: items.filter(Boolean) };
 }
 
@@ -131,4 +148,4 @@ async function findDuplicates(files, onProgress) {
   return groups;
 }
 
-module.exports = { scanFolder, findDuplicates, statItem, isNoise, mapLimit, extOf };
+module.exports = { scanFolder, findDuplicates, statItem, isNoise, isSystem, readable, mapLimit, extOf };

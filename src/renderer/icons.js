@@ -30,6 +30,9 @@ const ICON_PATHS = {
   chevron: '<path d="m7 10 5 5 5-5"/>',
   chevronRight: '<path d="m10 7 5 5-5 5"/>',
   warning: '<path d="M10.3 4.6 3.4 17a2 2 0 0 0 1.7 3h13.8a2 2 0 0 0 1.7-3L13.7 4.6a2 2 0 0 0-3.4 0Z"/><path d="M12 9.5v4M12 17h.01"/>',
+  redo: '<path d="m15 14 4.5-4.5L15 5"/><path d="M19.5 9.5H9a4.5 4.5 0 0 0 0 9h3"/>',
+  drive: '<path d="M6.2 5.5h11.6a1.5 1.5 0 0 1 1.4 1l2 6.2v4.3a1.5 1.5 0 0 1-1.5 1.5H4.3A1.5 1.5 0 0 1 2.8 17v-4.3l2-6.2a1.5 1.5 0 0 1 1.4-1Z"/><path d="M3 12.8h18M17 15.7h.01"/>',
+  usb: '<rect x="7" y="9.5" width="10" height="11" rx="2"/><path d="M9 9.5V4h6v5.5M11 6.8h.01M13 6.8h.01"/>',
   undo: '<path d="M9 14 4.5 9.5 9 5"/><path d="M4.5 9.5H15a4.5 4.5 0 0 1 0 9h-3"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>',
   sort: '<path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5"/>',
@@ -62,6 +65,7 @@ const FLUENT = {
   panel: '', plus: '', close: '', trash: '', open: '',
   reveal: '', copy: '', check: '', chevron: '', chevronRight: '',
   warning: '', undo: '', info: '', sort: '', filter: '',
+  redo: '\uE7A6', drive: '\uEDA2', usb: '\uE88E',
   view: '\uE890', preview: '\uE890', back: '\uE72B', forward: '\uE72A', up: '\uE74A', refresh: '\uE72C', more: '\uE712', drag: '\uE7C2', settings: '\uE713', download: '\uE896', cut: '\uE8C6', paste: '\uE77F', rename: '\uE8AC', newfolder: '\uE8F4', openwith: '\uE7AC', home: '\uE80F', tag: '\uE8EC'
 };
 
